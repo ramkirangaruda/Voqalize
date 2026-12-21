@@ -92,11 +92,17 @@ See `.env.example` for every variable.
   English, with Rohan's voice for all three. When the reply language changes, both
   legs move together in one `configure`. Hindi and Tamil replies spell numbers
   as words ("साढ़े तीन", "மூன்றரை") so the voice reads them naturally.
-- **Deterministic safety logic.** Intents are keyword rules in all three languages,
-  not a language model, so a restriction check or a reroute is repeatable and
+- **Deterministic safety logic.** Intents are keyword rules in all three languages
+  (with greetings, small talk and a fallback that lists what you can say), not a
+  language model, so a restriction check or a reroute is repeatable and
   testable. Reports are idempotent (a retried turn does not save twice).
+- **Optional LLM fallback.** If `LLM_API_KEY` is set, lines the rules can't place are
+  answered in words by an OpenAI-compatible model. It cannot reroute, save or change
+  fleet data.
 - **Text mode is the same code.** `/api/chat` runs the identical `CoPilot` and
   returns the same actions as JSON.
+
+Map tiles are the standard OpenStreetMap tiles (no key), which is fine for a demo.
 
 ## What is real and what is simulated
 

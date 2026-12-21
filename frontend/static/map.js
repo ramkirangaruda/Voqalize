@@ -29,10 +29,12 @@ export const HAZARD_LABEL = {
 
 export function makeMap(el) {
   const map = L.map(el, { zoomControl: true, attributionControl: true }).setView([28.62, 77.02], 10);
-  L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+  // Standard OpenStreetMap tiles: no key needed. Fine for a demo; for real traffic use a hosted tile provider.
+  // The CSS filter below darkens them to match the app.
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
-    subdomains: "abcd",
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    className: "osm-tiles",
   }).addTo(map);
   return map;
 }

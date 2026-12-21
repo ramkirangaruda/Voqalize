@@ -94,3 +94,38 @@ def test_numbers():
     assert parse_number("weight limit 20 ton") == 20
     assert num(3.5, "hi") == "साढ़े तीन"
     assert num(47, "ta") == "நாற்பத்தி ஏழு"
+
+
+def test_small_talk_in_three_languages():
+    s = Store()
+    c = CoPilot(s, "driver", "T2", "hi")
+    assert c.handle("सुनाई दे रहा है क्या").intent == "hear"
+    assert c.handle("आप मुझलो हेलो").intent == "greet"
+    assert c.handle("क्या आप मुझे सुन सकते हो").intent == "hear"
+    assert c.handle("हेलो").intent == "greet"
+    t = CoPilot(s, "driver", "T3", "ta")
+    assert t.handle("வணக்கம்").intent == "greet"
+    assert t.handle("கேக்குதா").intent == "hear"
+    assert t.handle("நன்றி").intent == "thanks"
+    e = CoPilot(s, "driver", "T2", "en")
+    assert e.handle("can you hear me").intent == "hear"
+    assert e.handle("thank you").intent == "thanks"
+    assert e.handle("how are you").intent == "howru"
+    assert e.handle("tell me a joke").intent == "offtopic"
+    assert e.handle("where am i").intent == "whereami"
+
+
+def test_greeting_does_not_swallow_a_command():
+    s = Store()
+    c = CoPilot(s, "driver", "T2", "en")
+    assert c.handle("hello start the trip").intent == "start"
+
+
+def test_fallback_gets_more_helpful_and_resets():
+    s = Store()
+    c = CoPilot(s, "driver", "T2", "en")
+    a = c.handle("blorp zzz").text
+    b = c.handle("blorp zzz").text
+    assert a != b and "start the trip" in b
+    c.handle("how far")
+    assert c.misses == 0
