@@ -1,0 +1,17 @@
+{
+  "name": "highway-saathi-voice-bundle",
+  "private": true,
+  "description": "Bundles the Voqalize browser client into one file the pages load, so a live demo does not depend on a CDN.",
+  "type": "module",
+  "scripts": {
+    "build": "esbuild entry.js --bundle --format=esm --minify --target=es2020 --outfile=../static/vendor/voice.js && cp node_modules/leaflet/dist/leaflet.js node_modules/leaflet/dist/leaflet.css ../static/vendor/ && cp -r node_modules/leaflet/dist/images ../static/vendor/"
+  },
+  "dependencies": {
+    "@pipecat-ai/client-js": "^1.13.0",
+    "@voqalize/client-transport": "0.5.0",
+    "leaflet": "1.9.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

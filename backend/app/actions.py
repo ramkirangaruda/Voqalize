@@ -1,0 +1,79 @@
+"""The screen commands the co-pilot sends to the page.
+
+Each class is a Voqalize ``Action``: the fields are the payload and the wire name
+is pinned with ``name=`` so a rename cannot silently break the page. In a voice
+call they travel as RTVI ``ui-command`` messages; in text mode the same objects
+are returned as JSON by ``/api/chat``, and the page handles both the same way.
+"""
+
+from __future__ import annotations
+
+from voqalize.sdk import Action
+
+
+class ShowRoute(Action, name="show_route"):
+    truck_id: str
+    points: list[list[float]]
+    roads: list[str]
+    km: float
+    minutes: int
+    rerouted: bool = False
+    avoided: list[str] = []
+
+
+class FocusMap(Action, name="focus_map"):
+    lat: float
+    lng: float
+    zoom: int = 13
+
+
+class ShowWarning(Action, name="show_warning"):
+    level: str  # info | warn | danger
+    title: str
+    body: str
+    restriction_id: str | None = None
+
+
+class ConfirmReport(Action, name="confirm_report"):
+    kind: str
+    value: float | None
+    label: str
+    lat: float
+    lng: float
+
+
+class ClearCard(Action, name="clear_card"):
+    pass
+
+
+class AddHazardPin(Action, name="add_hazard_pin"):
+    id: str
+    kind: str
+    value: float | None
+    lat: float
+    lng: float
+    note: str
+    reported_by: str | None
+
+
+class SetLanguage(Action, name="set_language"):
+    lang: str
+
+
+class TripState(Action, name="trip_state"):
+    status: str
+
+
+class FleetFilter(Action, name="fleet_filter"):
+    truck_ids: list[str]
+    metric: str
+    title: str
+
+
+class FleetFocus(Action, name="fleet_focus"):
+    truck_id: str
+
+
+def action_json(a: Action) -> dict:
+    """The same ``{command, payload}`` shape Voqalize puts on the wire."""
+    return {"command": type(a).__voqal_action__, "payload": a.model_dump(by_alias=True, mode="json")}
