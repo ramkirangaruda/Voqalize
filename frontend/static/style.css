@@ -116,7 +116,7 @@ button { font: inherit; cursor: pointer; }
 .truckmk { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px; border: 3px solid #0f1115; box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
 .truckmk.me { width: 40px; height: 40px; box-shadow: 0 0 0 3px #fff, 0 0 16px rgba(245,166,35,.8); }
 .leaflet-popup-content-wrapper, .leaflet-popup-tip { background: var(--panel); color: var(--text); }
-.leaflet-control-attribution { background: rgba(15,17,21,.8) !important; color: var(--text-2) !important; }
+.leaflet-control-attribution { background: rgba(15,17,21,.85) !important; color: var(--text-2) !important; }
 .leaflet-control-attribution a { color: var(--text-2) !important; }
 
 /* fleet */
@@ -150,3 +150,6 @@ td .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; 
 .events { max-height: 260px; overflow-y: auto; font-size: 13px; }
 .events div { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .events .t { color: var(--text-2); font-size: 11px; margin-right: 6px; }
+
+/* Darken the standard OSM tiles so the route and pins stand out. */
+.osm-tiles { filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.6); }

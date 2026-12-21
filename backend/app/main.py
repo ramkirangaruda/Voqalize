@@ -8,6 +8,8 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
   Cortex relay from this same process (no public ``wss://`` route needed).
 - Otherwise the brain is served inbound at ``/brain`` for an agent whose
   ``brain_url`` points here (``wss://<host>/brain``).
+- ``LLM_API_KEY`` (or ``OPENAI_API_KEY``), ``LLM_BASE_URL``, ``LLM_MODEL``: optional
+  language-model fallback for lines the keyword rules cannot place (words only).
 - ``COPILOT_DB``: SQLite file for restrictions, events and trips (default in memory).
 - ``SIM_FACTOR``: simulated seconds per real second (default 20).
 """
@@ -34,6 +36,7 @@ from voqalize.sdk import SessionRejected, run_session, serve
 
 from . import geo
 from .actions import action_json
+from . import llm
 from .brain import CoPilotBrain
 from .copilot import CoPilot
 from .store import Store
@@ -196,6 +199,10 @@ async def chat(body: ChatBody) -> dict:
     cp, _ = _chats[key]
     _chats[key] = (cp, now)
     reply = cp.greet() if body.greet else cp.handle(body.text)
+    if reply.intent == "fallback" and llm.enabled():
+        said = await llm.answer(body.text, reply.lang, cp.role, cp.truck_id)
+        if said:
+            reply.text, reply.intent = said, "llm"
     return {
         "text": reply.text,
         "lang": reply.lang,

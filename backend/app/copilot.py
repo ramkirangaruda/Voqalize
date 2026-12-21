@@ -164,6 +164,23 @@ W = {
     "all": ["show all", "everyone", "all trucks", "reset", "सब दिखाओ", "सारे ट्रक", "எல்லா", "அனைத்து"],
 }
 
+SMALL = {
+    "greet": ["hello", "hi", "hey", "hallo", "hullo", "good morning", "good afternoon", "good evening", "namaste", "namaskar", "namaskaar", "ram ram", "sat sri akal", "jai hind", "salaam", "salam", "vanakkam",
+              "नमस्ते", "नमस्कार", "हेलो", "हैलो", "हलो", "हेल्लो", "हैल्लो", "हाय", "राम राम", "सत श्री अकाल", "जय हिंद", "सलाम", "गुड मॉर्निंग", "गुड इवनिंग", "गुड मॉर्निंग",
+              "வணக்கம்", "ஹலோ", "ஹாய்", "குட் மார்னிங்", "குட் ஈவினிங்"],
+    "hear": ["can you hear", "hear me", "are you there", "are you listening", "are you with me", "is anyone there", "testing", "mic check", "sunai", "sunayi", "sun rahe", "sun rahi", "sun raha", "awaaz", "awaz",
+             "सुनाई", "सुन रहे", "सुन रही", "सुन रहा", "सुन पा", "सुन सकते", "सुन सकती", "सुन सकता", "सुन लो", "सुनिए", "सुन भी", "आवाज़", "आवाज", "कोई है", "आप वहाँ", "आप वहां", "टेस्टिंग", "सुनो",
+             "கேட்கிறதா", "கேக்குதா", "கேட்குதா", "கேட்குதா", "கேக்கிறதா", "இருக்கீங்களா", "இருக்கிறீர்களா", "குரல் கேட்", "டெஸ்டிங்"],
+    "thanks": ["thank", "thanks", "thank you", "dhanyavad", "dhanyavaad", "shukriya", "shukria", "धन्यवाद", "शुक्रिया", "थैंक", "थैंक्स", "आभार", "நன்றி", "நன்றிங்க", "தேங்க்ஸ்"],
+    "bye": ["bye", "goodbye", "good night", "see you", "alvida", "chalta hu", "chalta hoon", "रखता हूँ", "रखता हूं", "अलविदा", "फिर मिलते", "गुड नाइट", "शुभ रात्रि", "बाय", "பை", "குட் நைட்", "போய்ட்டு வரேன்", "பிறகு பார்க்கலாம்"],
+    "who": ["who are you", "your name", "what are you", "what is your name", "tum kaun", "aap kaun", "tumhara naam", "aapka naam", "तुम कौन", "आप कौन", "तुम्हारा नाम", "आपका नाम", "तू कौन", "நீ யார்", "நீங்க யார்", "உன் பெயர்", "உங்கள் பெயர்", "நீங்கள் யார்"],
+    "howru": ["how are you", "how r you", "kaise ho", "kaise hain", "kaisa hai", "aap kaise", "क्या हाल", "कैसे हो", "कैसे हैं", "कैसी हो", "कैसा है", "नमस्ते कैसे", "எப்படி இருக்கீங்க", "எப்படி இருக்க", "நலமா", "சௌக்கியமா"],
+    "ack": ["ok", "okay", "alright", "got it", "fine", "accha", "achha", "theek hai", "thik hai", "ठीक है", "अच्छा", "ठीक", "बढ़िया", "समझ गया", "समझ गयी", "சரி", "ஓகே", "புரிந்தது", "சரிங்க"],
+    "whereami": ["where am i", "my location", "mein kahan", "main kahan", "mai kahan", "मैं कहाँ", "मैं कहां", "मै कहाँ", "मै कहां", "मेरी लोकेशन", "मेरी जगह", "நான் எங்கே", "என் இடம்", "என் இருப்பிடம்"],
+    "offtopic": ["weather", "music", "song", "joke", "news", "cricket", "movie", "mausam", "gaana", "gana", "चुटकुला", "मौसम", "गाना", "गाने", "संगीत", "समाचार", "खबर", "क्रिकेट", "फिल्म", "வானிலை", "பாட்டு", "பாடல்", "ஜோக்", "செய்தி"],
+    "tired": ["sleepy", "tired", "neend", "thak", "नींद", "थक", "सुस्त", "தூக்கம்", "களைப்பு", "சோர்வு"],
+}
+
 LANG_SWITCH = {
     "hi": ["hindi", "हिंदी", "हिन्दी", "இந்தி", "ஹிந்தி"],
     "ta": ["tamil", "तमिल", "தமிழ"],
@@ -186,6 +203,7 @@ class CoPilot:
         self.lang = lang if lang in SUPPORTED else (TRUCKS[self.truck_id].lang if self.role == "driver" else "en")
         self.pending: dict | None = None
         self.last_warning: str | None = None
+        self.misses = 0
 
     # ─── entry points ─────────────────────────────────────────────────
 
@@ -235,9 +253,10 @@ class CoPilot:
             )
         if lang != self.lang:
             self.lang = lang
-        if self.role == "manager":
-            return self._manager(text)
-        return self._driver(text)
+        reply = self._manager(text) if self.role == "manager" else self._driver(text)
+        if reply.intent != "fallback":
+            self.misses = 0
+        return reply
 
     # ─── language ─────────────────────────────────────────────────────
 
@@ -299,15 +318,82 @@ class CoPilot:
             return self._start_trip()
         if _has(text, ["why", "क्यों", "kyon", "kyu", "ஏன்"]) and self.last_warning:
             return Reply(self.last_warning, L, [], "why")
-        return Reply(
-            _t(
+        small = self._smalltalk(text)
+        if small:
+            return small
+        return self._fallback()
+
+    # ─── small talk and fallback ──────────────────────────────────────
+
+    def _smalltalk(self, text: str) -> Reply | None:
+        """Greetings, "can you hear me", thanks and the like. Short, warm, and always
+        ends by pointing back at what the co-pilot is for."""
+        L = self.lang
+        n = len(text.split())
+        manager = self.role == "manager"
+        if _has(text, SMALL["hear"]):
+            return Reply(_t(L, "Yes, I can hear you clearly. Go ahead.", "जी, आपकी आवाज़ साफ़ सुनाई दे रही है। बोलिए।", "ஆமா, உங்க குரல் தெளிவா கேக்குது. சொல்லுங்க."), L, intent="hear")
+        if _has(text, SMALL["thanks"]):
+            return Reply(_t(L, "Any time. Drive safe.", "कोई बात नहीं। सुरक्षित चलाइए।", "பரவாயில்லை. பாதுகாப்பா ஓட்டுங்க."), L, intent="thanks")
+        if _has(text, SMALL["bye"]):
+            return Reply(_t(L, "Bye. Drive safe, I'm here when you need me.", "ठीक है, अलविदा। सुरक्षित चलाइए, ज़रूरत हो तो बुलाइए।", "சரி, பை. பாதுகாப்பா ஓட்டுங்க, தேவைனா கூப்பிடுங்க."), L, intent="bye")
+        if _has(text, SMALL["who"]):
+            what = _t(
                 L,
-                "Sorry, I didn't catch that. Ask what's ahead, or report a hazard.",
-                "माफ़ कीजिए, समझ नहीं आया। पूछिए आगे क्या है, या कोई ख़तरा बताइए।",
-                "மன்னிக்கவும், புரியவில்லை. முன்னால் என்ன என்று கேளுங்கள், அல்லது ஆபத்தை சொல்லுங்கள்.",
-            ),
-            L,
-            intent="fallback",
+                "the fleet desk assistant. I answer questions about trips, warnings and diesel." if manager else "Saathi, your truck co-pilot. I keep you off roads your truck can't pass, and I save hazards drivers report.",
+                "फ़्लीट डेस्क असिस्टेंट हूँ। ट्रिप, चेतावनी और डीज़ल के सवाल पूछिए।" if manager else "साथी, आपका ट्रक को-पायलट। मैं आपको ऐसे रास्तों से बचाता हूँ जहाँ आपका ट्रक नहीं निकल सकता, और ड्राइवरों के बताए ख़तरे सेव करता हूँ।",
+                "ஃப்ளீட் டெஸ்க் உதவியாளர். பயணங்கள், எச்சரிக்கைகள், டீசல் பற்றி கேளுங்க." if manager else "சாத்தி, உங்க லாரி கோ-பைலட். உங்க லாரி போக முடியாத வழிகளை தவிர்க்கிறேன், டிரைவர்கள் சொல்லும் ஆபத்துகளை சேமிக்கிறேன்.",
+            )
+            return Reply(_t(L, "I'm ", "मैं ", "நான் ") + what, L, intent="who")
+        if _has(text, SMALL["howru"]):
+            return Reply(_t(L, "I'm good, thanks. How can I help?", "मैं ठीक हूँ, शुक्रिया। बताइए, क्या मदद करूँ?", "நான் நல்லா இருக்கேன். என்ன உதவி வேணும்?"), L, intent="howru")
+        if _has(text, SMALL["greet"]) and n <= 6:
+            first = TRUCKS[self.truck_id].driver.split()[0]
+            who = {"hi": self._hi_name(first) + " जी", "ta": self._ta_name(first)}.get(L, first)
+            if manager:
+                return Reply(_t(L, "Hello. Ask me about trips, warnings, diesel or a driver.", "नमस्ते। ट्रिप, चेतावनी, डीज़ल या किसी ड्राइवर के बारे में पूछिए।", "வணக்கம். பயணங்கள், எச்சரிக்கைகள், டீசல், டிரைவர் பற்றி கேளுங்க."), L, intent="greet")
+            return Reply(_t(L, f"Hello {first}. Ready when you are. Say start trip.", f"नमस्ते {who}। मैं तैयार हूँ। बोलिए, सफ़र शुरू करो।", f"வணக்கம் {who}. நான் தயார். பயணம் தொடங்கு என்று சொல்லுங்க."), L, intent="greet")
+        if _has(text, SMALL["tired"]) and not manager:
+            return Reply(
+                _t(L, "If you feel sleepy, please pull over at the next safe spot and rest. I'll be here.", "अगर नींद आ रही है तो अगली सुरक्षित जगह पर गाड़ी रोककर थोड़ा आराम कर लीजिए। मैं यहीं हूँ।", "தூக்கம் வந்தா அடுத்த பாதுகாப்பான இடத்துல நிறுத்தி ஓய்வு எடுங்க. நான் இங்கதான் இருக்கேன்."),
+                L, intent="tired",
+            )
+        if not manager and _has(text, SMALL["whereami"]):
+            lat, lng = self.store.trucks[self.truck_id].position()
+            near = nearest_place(lat, lng)
+            where = place(near, L) if L != "en" else NODES[near].name
+            return Reply(_t(L, f"You're near {where}.", f"आप {where} के पास हैं।", f"நீங்க {where} அருகில் இருக்கீங்க."), L, [FocusMap(lat=lat, lng=lng, zoom=13)], "whereami")
+        if _has(text, SMALL["offtopic"]):
+            return Reply(
+                _t(L, "I can't do that one, I only help with the road. Ask what's ahead or how far.", "वो मैं नहीं कर सकता, मैं सिर्फ़ सड़क में मदद करता हूँ। पूछिए आगे क्या है या कितना दूर है।", "அது என்னால முடியாது, நான் சாலைக்கு மட்டும்தான் உதவுவேன். முன்னால் என்ன, எவ்வளவு தூரம்னு கேளுங்க."),
+                L, intent="offtopic",
+            )
+        if n <= 3 and _has(text, SMALL["ack"] + W["yes"]):
+            return Reply(_t(L, "Okay.", "ठीक है।", "சரி."), L, intent="ack")
+        return None
+
+    def _fallback(self) -> Reply:
+        L = self.lang
+        self.misses += 1
+        if self.role == "manager":
+            return Reply(
+                _t(L, "I didn't get that. Try: today's summary, which trucks had warnings, diesel cost, where the trucks are, or a driver's name.",
+                   "समझ नहीं आया। आप ये पूछ सकते हैं: आज का सारांश, किन ट्रकों को चेतावनी मिली, डीज़ल का खर्च, ट्रक कहाँ हैं, या किसी ड्राइवर का नाम।",
+                   "புரியல. இப்படி கேளுங்க: இன்றைய சுருக்கம், எந்த லாரிக்கு எச்சரிக்கை, டீசல் செலவு, லாரிகள் எங்கே, அல்லது டிரைவர் பெயர்."),
+                L, intent="fallback",
+            )
+        if self.misses == 1:
+            return Reply(
+                _t(L, "Sorry, say that again? You can ask what's ahead, how far, or report a hazard.",
+                   "माफ़ कीजिए, दोबारा बोलिए? आप पूछ सकते हैं आगे क्या है, कितना दूर है, या कोई ख़तरा बता सकते हैं।",
+                   "மன்னிக்கவும், மறுபடி சொல்லுங்க? முன்னால் என்ன, எவ்வளவு தூரம்னு கேட்கலாம், இல்லனா ஆபத்தை சொல்லலாம்."),
+                L, intent="fallback",
+            )
+        return Reply(
+            _t(L, "I can: start the trip, tell you what's ahead, how far, find another route, or save a hazard, like: low bridge, three and a half metres, here.",
+               "मैं ये कर सकता हूँ: सफ़र शुरू करना, आगे क्या है बताना, कितना दूर है, दूसरा रास्ता ढूँढना, या ख़तरा सेव करना, जैसे: यहाँ साढ़े तीन मीटर का पुल है।",
+               "நான் இதெல்லாம் செய்வேன்: பயணம் தொடங்குவேன், முன்னால் என்ன, எவ்வளவு தூரம், வேறு வழி, ஆபத்தை சேமிப்பேன். உதாரணம்: இங்கே மூன்றரை மீட்டர் பாலம்."),
+            L, intent="fallback",
         )
 
     def _help(self) -> Reply:
@@ -690,12 +776,8 @@ class CoPilot:
             return self._distance(stats)
         if _has(text, W["summary"]) or _has(text, W["help"]):
             return self._summary(stats)
-        return Reply(
-            _t(L, "You can ask for a summary, warnings, fuel, distance, or a driver by name.",
-               "आप सारांश, चेतावनी, डीज़ल, दूरी, या किसी ड्राइवर का नाम लेकर पूछ सकते हैं।",
-               "சுருக்கம், எச்சரிக்கைகள், டீசல், தூரம், அல்லது டிரைவர் பெயர் சொல்லி கேளுங்கள்."),
-            L, intent="fallback",
-        )
+        small = self._smalltalk(text)
+        return small or self._fallback()
 
     def _summary(self, s: dict) -> Reply:
         L = self.lang
