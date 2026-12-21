@@ -15,7 +15,7 @@ const CHIPS = {
 
 const fmt = new Intl.NumberFormat("en-IN");
 const map = makeMap("fleetmap");
-drawNetwork(map);
+drawNetwork(map, { paddingTopLeft: [400, 70], paddingBottomRight: [420, 20] });
 const hazardLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
 const truckLayer = L.layerGroup().addTo(map);
@@ -30,27 +30,23 @@ function render() {
   $("kTrips").textContent = fmt.format(t.trips);
   $("kKm").textContent = fmt.format(Math.round(t.km));
   $("kFuel").textContent = fmt.format(Math.round(t.fuel_l));
-  $("kInr").textContent = fmt.format(t.fuel_inr);
+  $("costline").textContent = `About ₹${fmt.format(t.fuel_inr)} of diesel · ${t.reports} driver hazard reports`;
   $("kWarn").textContent = fmt.format(t.warnings);
-  $("kRep").textContent = fmt.format(t.reports);
   document.querySelectorAll(".kpi").forEach((k) => k.classList.toggle("hl", k.dataset.metric === filter.metric));
   $("filterPill").textContent = filter.title;
   $("assump").textContent = `Estimates: diesel from each truck's assumed mileage (km/l) at ₹${data.diesel_inr_per_l}/l. Trips before today are generated sample history.`;
 
   const rows = Object.values(data.trucks);
+  const STATUS = { idle: "Not started", driving: "Driving", paused: "Paused", held: "Stopped", arrived: "Arrived" };
   $("rows").innerHTML = rows
     .map((p) => {
       const dim = filter.ids && !filter.ids.includes(p.id);
-      const cls = [dim ? "dim" : "", focus === p.id ? "focus" : ""].join(" ");
-      return `<tr class="${cls}" data-id="${p.id}">
-        <td><span class="dot" style="background:${TRUCK_COLORS[p.id]}"></span><b>${p.id}</b> ${escapeHtml(p.driver)}<div class="muted small">${escapeHtml(p.plate)} · ${p.height_m} m · ${p.gvw_t} t</div></td>
-        <td><span class="status ${p.status}">${p.status}</span></td>
-        <td class="num">${p.trips}</td>
-        <td class="num">${fmt.format(Math.round(p.km))}</td>
-        <td class="num">${fmt.format(Math.round(p.fuel_l))}</td>
-        <td class="num">${p.warnings}</td>
-        <td class="num">${p.reports}</td>
-      </tr>`;
+      const cls = ["tcard", dim ? "dim" : "", focus === p.id ? "focus" : ""].join(" ");
+      return `<div class="${cls}" data-id="${p.id}">
+        <div class="row"><span class="dot" style="background:${TRUCK_COLORS[p.id]}"></span><span class="nm">${p.id} · ${escapeHtml(p.driver)}</span><span class="status ${p.status}">${STATUS[p.status] || p.status}</span></div>
+        <div class="sub">${escapeHtml(p.plate)} · ${p.height_m} m · ${p.gvw_t} t</div>
+        <div class="nums"><span><b>${p.trips}</b> trips</span><span><b>${fmt.format(Math.round(p.km))}</b> km</span><span><b>${fmt.format(Math.round(p.fuel_l))}</b> L</span><span><b>${p.warnings}</b> warnings</span><span><b>${p.reports}</b> reports</span></div>
+      </div>`;
     })
     .join("");
 
@@ -76,7 +72,7 @@ function render() {
   for (const [id, tv] of Object.entries(data.trucks_live)) {
     if (!tv.route || tv.status === "idle") continue;
     if (filter.ids && !filter.ids.includes(id)) continue;
-    L.polyline(tv.route.points, { color: TRUCK_COLORS[id], weight: focus === id ? 6 : 3, opacity: 0.85 }).addTo(routeLayer);
+    L.polyline(tv.route.points, { color: TRUCK_COLORS[id], weight: focus === id ? 8 : 5, opacity: 0.9 }).addTo(routeLayer);
   }
   hazardLayer.clearLayers();
   for (const r of data.restrictions) hazardMarker(r, ["road_closed", "no_entry", "low_clearance", "weight_limit"].includes(r.kind)).addTo(hazardLayer);
@@ -169,10 +165,10 @@ const agent = new Agent({
   onAction: (c, p) => (actions[c] ? actions[c](p) : console.debug("unknown command", c, p)),
   onStatus: (s, detail) => {
     $("micbtn").classList.toggle("on", s === "live");
-    $("micTitle").textContent = s === "live" ? "Listening · tap to end" : s === "connecting" ? "Connecting…" : "Manager voice mode";
     if (s === "health") $("micSub").textContent = detail;
-    if (s === "error") $("micSub").textContent = `Voice failed: ${detail}. Text mode still works.`;
-    if (s === "live") $("micSub").textContent = "Voqalize voice call";
+    if (s === "connecting") $("micSub").textContent = "Connecting…";
+    if (s === "error") $("micSub").textContent = `Voice failed: ${detail}. Typing still works.`;
+    if (s === "live") $("micSub").textContent = "Listening. Tap the mic to end.";
   },
 });
 
@@ -208,9 +204,15 @@ $("composer").onsubmit = (e) => {
   if (t) agent.send(t);
 };
 $("rows").addEventListener("click", (e) => {
-  const tr = e.target.closest("tr");
+  const tr = e.target.closest(".tcard");
   if (tr) actions.fleet_focus({ truck_id: tr.dataset.id });
 });
+$("detailsBtn").onclick = () => $("details").classList.toggle("show");
+$("closeDetails").onclick = () => $("details").classList.remove("show");
+$("collapse").onclick = () => {
+  const m = $("assistant").classList.toggle("min");
+  $("collapse").textContent = m ? "+" : "–";
+};
 $("reset").onclick = async () => {
   if (!confirmReset()) return;
   await fetch("/api/reset", { method: "POST" });

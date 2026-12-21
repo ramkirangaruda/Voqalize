@@ -39,6 +39,7 @@ from .actions import action_json
 from . import llm
 from .brain import CoPilotBrain
 from .copilot import CoPilot
+from .retrieval import retrieve
 from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
@@ -131,6 +132,29 @@ async def state(truck: str | None = None, after: int = 0) -> dict:
 @app.get("/api/fleet")
 async def fleet(days: int = 7) -> dict:
     return {**store.fleet_stats(days), "events": store.recent_events(25)}
+
+
+# ─── shared hazard knowledge: retrieval and votes ───────────────────────
+
+
+@app.get("/api/reports")
+async def reports(truck: str = "T2", q: str = "", kind: str | None = None, route_only: bool = False, limit: int = 8) -> dict:
+    """The knowledge base as the co-pilot sees it: ranked reports for a truck and question."""
+    _truck(truck)
+    return {"hits": [h.as_dict() for h in retrieve(store, truck, q, kind, route_only, min(limit, 25))]}
+
+
+class VoteBody(BaseModel):
+    truck_id: str | None = None
+    still_there: bool
+
+
+@app.post("/api/reports/{rid}/vote")
+async def vote(rid: str, body: VoteBody) -> dict:
+    r = store.vote(rid, body.truck_id, body.still_there)
+    if r is None:
+        raise HTTPException(404, "unknown report")
+    return r.as_dict()
 
 
 # ─── trip controls ────────────────────────────────────────────────────────

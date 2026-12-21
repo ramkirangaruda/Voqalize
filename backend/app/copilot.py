@@ -36,6 +36,7 @@ from .actions import (
 )
 from .geo import NODES, TRUCKS, Restriction
 from .lang import SUPPORTED, detect, num, parse_number
+from .retrieval import retrieve
 from .store import Store
 
 SENSOR = "[sensor]"
@@ -181,6 +182,15 @@ SMALL = {
     "tired": ["sleepy", "tired", "neend", "thak", "नींद", "थक", "सुस्त", "தூக்கம்", "களைப்பு", "சோர்வு"],
 }
 
+REPORTED_WORDS = [
+    "has been reported", "have been reported", "been reported", "reported on", "reports on", "reports ahead", "any reports", "what reports", "reports on my route",
+    "what did drivers", "what do drivers", "drivers say", "drivers reported", "driver reports",
+    "रिपोर्ट हुआ", "रिपोर्ट हुई", "रिपोर्ट किया गया", "क्या रिपोर्ट", "कोई रिपोर्ट", "रिपोर्ट्स", "रिपोर्ट बताओ", "ड्राइवरों ने", "ड्राइवर ने क्या", "किसी ने बताया", "क्या बताया गया",
+    "என்ன புகார்", "புகார்கள்", "ரிப்போர்ட்ஸ்", "ரிப்போர்ட் ஆகி", "டிரைவர்கள் என்ன", "யாராவது சொன்னாங்களா",
+]
+STILL_THERE = ["still there", "still here", "it is there", "it's there", "yes it is there", "அभी भी है", "अभी भी है", "अब भी है", "वहीं है", "वो है", "இன்னும் இருக்கு", "இன்னும் உள்ளது", "இன்னும் இருக்கிறது"]
+GONE = ["it's gone", "its gone", "is gone", "not there", "no longer", "removed", "cleared", "not anymore", "nahi hai", "अब नहीं", "हट गया", "हट गई", "हटा दिया", "ख़त्म हो गया", "खत्म हो गया", "वहाँ नहीं", "वहां नहीं", "இப்போ இல்ல", "இப்போது இல்லை", "இல்லை இப்போ", "நீக்கப்பட்டது", "போயிடுச்சு"]
+
 LANG_SWITCH = {
     "hi": ["hindi", "हिंदी", "हिन्दी", "இந்தி", "ஹிந்தி"],
     "ta": ["tamil", "तमिल", "தமிழ"],
@@ -204,6 +214,7 @@ class CoPilot:
         self.pending: dict | None = None
         self.last_warning: str | None = None
         self.misses = 0
+        self.last_approach: str | None = None
 
     # ─── entry points ─────────────────────────────────────────────────
 
@@ -293,11 +304,18 @@ class CoPilot:
                 v = parse_number(text)
                 if v is not None:
                     self.pending["value"] = v
+                    self.pending["text"] = f"{self.pending.get('text', '')} {text}".strip()
                     return self._confirm_pending()
             if _has(text, W["yes"]):
                 return self._save_pending()
         kind = self._hazard_kind(text)
         is_question = _has(text, QUESTION_WORDS)
+        if self.last_approach and _has(text, STILL_THERE):
+            return self._vote(True)
+        if self.last_approach and _has(text, GONE):
+            return self._vote(False)
+        if _has(text, REPORTED_WORDS):
+            return self._reported(text, kind)
         if kind and not is_question:
             return self._start_report(kind, text)
         if _has(text, W["help"]):
@@ -395,6 +413,70 @@ class CoPilot:
                "நான் இதெல்லாம் செய்வேன்: பயணம் தொடங்குவேன், முன்னால் என்ன, எவ்வளவு தூரம், வேறு வழி, ஆபத்தை சேமிப்பேன். உதாரணம்: இங்கே மூன்றரை மீட்டர் பாலம்."),
             L, intent="fallback",
         )
+
+    def _age(self, ts: float, L: str) -> str:
+        import time as _time
+        h = max(0.0, (_time.time() - ts) / 3600)
+        if h < 1:
+            return _t(L, "just now", "अभी अभी", "இப்போதுதான்")
+        if h < 24:
+            n = round(h)
+            return _t(L, f"{n} hours ago", f"{num(n, L)} घंटे पहले", f"{num(n, L)} மணி நேரம் முன்பு")
+        n = round(h / 24)
+        return _t(L, f"{n} days ago", f"{num(n, L)} दिन पहले", f"{num(n, L)} நாள் முன்பு")
+
+    def _describe_hit(self, h, L: str) -> str:
+        r = h.r
+        val = ""
+        if r.value is not None:
+            unit = _t(L, "metres" if r.kind == "low_clearance" else "tonnes", "मीटर" if r.kind == "low_clearance" else "टन", "மீட்டர்" if r.kind == "low_clearance" else "டன்")
+            val = f" {num(r.value, L)} {unit}"
+        where = h.ahead_km if h.ahead_km is not None else h.away_km
+        dist = num(round(where, 1) if where < 10 else round(where), L)
+        conf = ""
+        if r.source == "driver" and r.confirms > 1:
+            conf = _t(L, f", confirmed by {r.confirms} drivers", f", {num(r.confirms, L)} ड्राइवरों ने पक्का किया", f", {num(r.confirms, L)} டிரைவர்கள் உறுதி செய்தனர்")
+        elif r.source == "driver":
+            conf = _t(L, f", reported {self._age(r.created_at, L)}", f", {self._age(r.created_at, L)} बताया गया", f", {self._age(r.created_at, L)} தெரிவிக்கப்பட்டது")
+        return _t(L, f"{label(r.kind, L)}{val}, {dist} km{conf}", f"{label(r.kind, L)}{val}, {dist} किलोमीटर{conf}", f"{label(r.kind, L)}{val}, {dist} கிலோமீட்டர்{conf}")
+
+    def _reported(self, text: str, kind: str | None) -> Reply:
+        """Answer "what has been reported on my route?" from the shared knowledge base."""
+        L = self.lang
+        lt = self.store.trucks[self.truck_id]
+        started = lt.status not in ("idle", "arrived")
+        hits = retrieve(self.store, self.truck_id, text, kind=kind, on_route_only=bool(lt.route) and not kind, limit=3)
+        if not hits and not kind:
+            hits = retrieve(self.store, self.truck_id, text, limit=3)
+        if not hits:
+            msg = _t(L, "Nothing has been reported" + (f" for {label(kind, L)}" if kind else " on your route") + ".",
+                     "कुछ भी रिपोर्ट नहीं हुआ है।" if not kind else f"{label(kind, L)} की कोई रिपोर्ट नहीं है।",
+                     "எதுவும் தெரிவிக்கப்படவில்லை.")
+            return Reply(msg, L, [], "reported")
+        drivers = sum(1 for h in hits if h.r.source == "driver")
+        lead = _t(
+            L,
+            f"{len(hits)} report{'s' if len(hits) > 1 else ''} " + ("on your route" if not kind else "found") + (f", {drivers} from drivers" if drivers else "") + ". ",
+            f"{num(len(hits), L)} रिपोर्ट " + ("आपके रास्ते पर" if not kind else "मिलीं") + (f", {num(drivers, L)} ड्राइवरों की" if drivers else "") + "। ",
+            f"{num(len(hits), L)} புகார் " + ("உங்கள் வழியில்" if not kind else "கிடைத்தது") + (f", {num(drivers, L)} டிரைவர்கள் தெரிவித்தவை" if drivers else "") + ". ",
+        )
+        body = _t(L, ". ", "। ", ". ").join(self._describe_hit(h, L) for h in hits) + _t(L, ".", "।", ".")
+        r0 = hits[0].r
+        return Reply(lead + body, L, [FocusMap(lat=r0.lat, lng=r0.lng, zoom=12)], "reported")
+
+    def _vote(self, still_there: bool) -> Reply:
+        L = self.lang
+        rid, self.last_approach = self.last_approach, None
+        r = self.store.vote(rid, self.truck_id, still_there) if rid else None
+        if r is None:
+            return Reply(_t(L, "Okay.", "ठीक है।", "சரி."), L, intent="vote")
+        if still_there:
+            text = _t(L, f"Thanks, confirmed. {r.confirms} drivers now agree.", f"धन्यवाद, पक्का कर दिया। अब {num(r.confirms, L)} ड्राइवर यही कह रहे हैं।", f"நன்றி, உறுதி செய்தேன். இப்போது {num(r.confirms, L)} டிரைவர்கள் ஒப்புக்கொண்டனர்.")
+        elif not r.active:
+            text = _t(L, "Thanks. Enough drivers say it's gone, so I've removed it from everyone's routes.", "धन्यवाद। काफ़ी ड्राइवर कह रहे हैं कि अब नहीं है, इसलिए सबके रूट से हटा दिया।", "நன்றி. போதுமான டிரைவர்கள் இல்லைனு சொன்னதால எல்லார் வழியிலிருந்தும் நீக்கிட்டேன்.")
+        else:
+            text = _t(L, "Thanks, noted that it may be gone. I'll keep it until another driver says the same.", "धन्यवाद, नोट कर लिया कि शायद हट गया है। एक और ड्राइवर कहे तो हटा दूँगा।", "நன்றி, இல்லாம போயிருக்கலாம்னு குறிச்சேன். இன்னொரு டிரைவரும் சொன்னா நீக்கிடுவேன்.")
+        return Reply(text, L, [], "vote")
 
     def _help(self) -> Reply:
         L = self.lang
@@ -520,7 +602,10 @@ class CoPilot:
                 ok = _t(L, ", you fit" if not r.blocks(t) else ", you don't fit", ", आप निकल जाएँगे" if not r.blocks(t) else ", आप नहीं निकलेंगे",
                         ", நீங்கள் போகலாம்" if not r.blocks(t) else ", நீங்கள் போக முடியாது")
             dist = num(round(d, 1) if d < 10 else round(d), L)
-            parts.append(_t(L, f"{lbl}{val} in {dist} km{ok}", f"{dist} किलोमीटर पर {lbl}{val}{ok}", f"{dist} கிலோமீட்டரில் {lbl}{val}{ok}"))
+            conf = ""
+            if r.source == "driver" and r.confirms > 1:
+                conf = _t(L, f", confirmed by {r.confirms} drivers", f", {num(r.confirms, L)} ड्राइवरों ने पक्का किया", f", {num(r.confirms, L)} டிரைவர்கள் உறுதி செய்தனர்")
+            parts.append(_t(L, f"{lbl}{val} in {dist} km{ok}{conf}", f"{dist} किलोमीटर पर {lbl}{val}{ok}{conf}", f"{dist} கிலோமீட்டரில் {lbl}{val}{ok}{conf}"))
         first, *rest = parts
         text = _t(L, f"Next, {first}.", f"आगे, {first}।", f"அடுத்து, {first}.")
         if rest:
@@ -616,7 +701,7 @@ class CoPilot:
             value = None
         if kind == "weight_limit" and value is not None and not (1 <= value <= 80):
             value = None
-        self.pending = {"kind": kind, "value": value, "lat": lat, "lng": lng, "ref": uuid.uuid4().hex}
+        self.pending = {"kind": kind, "value": value, "lat": lat, "lng": lng, "ref": uuid.uuid4().hex, "text": text}
         if value is None and kind in ("low_clearance", "weight_limit"):
             L = self.lang
             q = (
@@ -664,7 +749,7 @@ class CoPilot:
         p = self.pending
         assert p is not None
         note = f"Reported by voice: {self._pending_label('en')}"
-        r, _created = self.store.add_restriction(p["kind"], p["value"], p["lat"], p["lng"], note, self.truck_id, p["ref"])
+        r, created = self.store.add_restriction(p["kind"], p["value"], p["lat"], p["lng"], note, self.truck_id, p["ref"], text=p.get("text", ""))
         self.pending = None
         affected = [
             tid for tid in TRUCKS
@@ -680,7 +765,15 @@ class CoPilot:
                 f" पीछे के {num(n, L)} ट्रक का रास्ता बदला जाएगा।",
                 f" பின்னால் வரும் {num(n, L)} லாரிக்கு வழி மாற்றப்படும்.",
             )
-        text = _t(L, "Saved. Every driver can see it now. Thank you.", "सेव हो गया। अब सभी ड्राइवर इसे देख सकते हैं। धन्यवाद।", "சேமித்தேன். இப்போது எல்லா டிரைவர்களும் பார்க்கலாம். நன்றி.") + tail
+        if created:
+            text = _t(L, "Saved. Every driver can see it now. Thank you.", "सेव हो गया। अब सभी ड्राइवर इसे देख सकते हैं। धन्यवाद।", "சேமித்தேன். இப்போது எல்லா டிரைவர்களும் பார்க்கலாம். நன்றி.") + tail
+        else:
+            text = _t(
+                L,
+                f"This was already reported nearby. I added your confirmation: now {r.confirms} drivers agree.",
+                f"यह यहाँ पहले से रिपोर्ट है। आपकी पुष्टि जोड़ दी, अब {num(r.confirms, L)} ड्राइवर सहमत हैं।",
+                f"இது ஏற்கனவே இங்கே தெரிவிக்கப்பட்டிருக்கு. உங்க உறுதிப்படுத்தலை சேர்த்தேன், இப்போது {num(r.confirms, L)} டிரைவர்கள் ஒப்புக்கொண்டனர்.",
+            )
         return Reply(
             text,
             L,
@@ -729,6 +822,9 @@ class CoPilot:
                     f"ध्यान दीजिए, {dist} किलोमीटर पर {label(r.kind, L)} है।",
                     f"கவனம், {dist} கிலோமீட்டரில் {label(r.kind, L)}.",
                 )
+                if r.source == "driver":
+                    self.last_approach = r.id
+                    text += _t(L, " Is it still there when you pass? Say still there, or gone.", " वहाँ से गुज़रें तो बताइए, अभी भी है या हट गया?", " அங்க போகும்போது இன்னும் இருக்கா, இல்லையான்னு சொல்லுங்க.")
                 return Reply(text, L, [ShowWarning(level="info", title=label(r.kind, "en").title(), body=r.note, restriction_id=r.id)], "approach")
             if alert.type == "arrived":
                 return Reply(

@@ -7,74 +7,69 @@
   <link rel="icon" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/vendor/leaflet.css" />
   <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/fleet.css" />
   <script src="/static/vendor/leaflet.js"></script>
 </head>
-<body>
-<div class="app">
-  <header class="topbar">
-    <a class="brand" href="/" style="text-decoration:none;color:inherit">
-      <img class="logo" src="/static/favicon.svg" alt="" /> Highway Saathi · Fleet desk
-    </a>
-    <span class="pill" id="filterPill">All trucks · last 7 days</span>
-    <div class="spacer"></div>
-    <label class="small muted">Language
-      <select id="lang">
-        <option value="en">English</option>
-        <option value="hi">हिंदी</option>
-        <option value="ta">தமிழ்</option>
-      </select>
-    </label>
-    <button class="btn danger" id="reset" title="Remove driver reports and send every truck back to the start">Reset demo</button>
-  </header>
+<body class="flt">
+<div id="fleetmap"></div>
 
-  <div class="main">
-    <div class="fleet-main">
-      <div class="kpis">
-        <div class="kpi" data-metric="trips"><div class="v" id="kTrips">–</div><div class="k">Trips</div></div>
-        <div class="kpi" data-metric="km"><div class="v" id="kKm">–</div><div class="k">Distance, km</div></div>
-        <div class="kpi" data-metric="fuel"><div class="v" id="kFuel">–</div><div class="k">Diesel, litres (est.)</div></div>
-        <div class="kpi" data-metric="fuel"><div class="v" id="kInr">–</div><div class="k">Diesel cost, ₹ (est.)</div></div>
-        <div class="kpi" data-metric="warnings"><div class="v" id="kWarn">–</div><div class="k">Safety warnings</div></div>
-        <div class="kpi" data-metric="reports"><div class="v" id="kRep">–</div><div class="k">Driver hazard reports</div></div>
-      </div>
-      <div class="panel">
-        <h3>Live map</h3>
-        <div id="fleetmap"></div>
-      </div>
-      <div class="panel">
-        <h3 id="tableTitle">Trucks</h3>
-        <table>
-          <thead><tr><th>Truck</th><th>Status</th><th class="num">Trips</th><th class="num">km</th><th class="num">Diesel L</th><th class="num">Warnings</th><th class="num">Reports</th></tr></thead>
-          <tbody id="rows"></tbody>
-        </table>
-        <h3 style="margin-top:18px">Distance per day, km</h3>
-        <div class="chart" id="chart"></div>
-        <p class="muted small" id="assump"></p>
-      </div>
-      <div class="panel" style="grid-column: 1 / -1">
-        <h3>Recent activity</h3>
-        <div class="events" id="events"></div>
-      </div>
-    </div>
-    <aside class="side">
-      <section class="mic">
-        <button class="micbtn" id="micbtn" title="Ask the fleet desk">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
-        </button>
-        <div class="label">
-          <b id="micTitle">Manager voice mode</b>
-          <span class="muted small" id="micSub">Checking voice…</span>
-        </div>
-      </section>
-      <div class="chips" id="chips"></div>
-      <div class="log" id="log"></div>
-      <form class="composer" id="composer">
-        <input id="input" placeholder="Ask: which trucks had warnings?" autocomplete="off" />
-        <button class="btn primary">Send</button>
-      </form>
-    </aside>
+<header class="top">
+  <a class="brand" href="/" style="text-decoration:none;color:inherit"><img class="logo" src="/static/favicon.svg" alt="" /> Fleet desk</a>
+  <span class="pill" id="filterPill">All trucks · last 7 days</span>
+  <div class="spacer"></div>
+  <label class="small muted">Language
+    <select id="lang"><option value="en">English</option><option value="hi">हिंदी</option><option value="ta">தமிழ்</option></select>
+  </label>
+  <button class="btn" id="detailsBtn">Details</button>
+  <button class="btn danger" id="reset" title="Remove driver reports and send every truck back to the start">Reset demo</button>
+</header>
+
+<section class="card left">
+  <div class="kpis">
+    <div class="kpi" data-metric="trips"><div class="v" id="kTrips">–</div><div class="k">Trips</div></div>
+    <div class="kpi" data-metric="km"><div class="v" id="kKm">–</div><div class="k">Distance, km</div></div>
+    <div class="kpi" data-metric="fuel"><div class="v" id="kFuel">–</div><div class="k">Diesel, L (est.)</div></div>
+    <div class="kpi" data-metric="warnings"><div class="v" id="kWarn">–</div><div class="k">Warnings</div></div>
   </div>
-</div>
+  <div class="small muted" id="costline"></div>
+  <div class="trucks" id="rows"></div>
+</section>
+
+<section class="card right" id="assistant">
+  <div class="rowhead">
+    <b>Ask Saathi</b>
+    <button class="round sm" id="collapse" aria-label="Collapse">–</button>
+  </div>
+  <div class="body">
+    <div class="mic">
+      <button class="micbtn" id="micbtn" title="Ask the fleet desk">
+        <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+      </button>
+      <span class="muted small" id="micSub">Checking voice…</span>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div class="log" id="log"></div>
+    <form class="composer" id="composer">
+      <input id="input" placeholder="Ask: which trucks had warnings?" autocomplete="off" />
+      <button class="btn primary">Send</button>
+    </form>
+  </div>
+</section>
+
+<section class="card drawer" id="details">
+  <div class="rowhead"><b>Details</b><button class="round sm" id="closeDetails">✕</button></div>
+  <div class="cols">
+    <div>
+      <h3>Distance per day, km</h3>
+      <div class="chart" id="chart"></div>
+      <p class="muted small" id="assump"></p>
+    </div>
+    <div>
+      <h3>Recent activity</h3>
+      <div class="events" id="events"></div>
+    </div>
+  </div>
+</section>
 <div class="tooltip" id="tip"></div>
 <script type="module" src="/static/fleet.js"></script>
 </body>

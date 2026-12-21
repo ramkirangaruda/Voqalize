@@ -115,7 +115,8 @@ class Store:
             """
             CREATE TABLE IF NOT EXISTS restrictions (
               id TEXT PRIMARY KEY, kind TEXT, value REAL, lat REAL, lng REAL, edge_id TEXT,
-              note TEXT, source TEXT, reported_by TEXT, created_at REAL, client_ref TEXT UNIQUE
+              note TEXT, source TEXT, reported_by TEXT, created_at REAL, client_ref TEXT UNIQUE,
+              text TEXT DEFAULT '', confirms INTEGER DEFAULT 1, disputes INTEGER DEFAULT 0, last_confirmed REAL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS events (
               id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, truck_id TEXT, kind TEXT, detail TEXT
@@ -139,12 +140,22 @@ class Store:
             self.restrictions[r["id"]] = Restriction(
                 r["id"], r["kind"], r["value"], r["lat"], r["lng"], r["edge_id"], r["note"],
                 r["source"], r["reported_by"], r["created_at"], r["client_ref"],
+                r["text"] or "", r["confirms"] or 1, r["disputes"] or 0, r["last_confirmed"] or r["created_at"],
             )
 
     def _insert(self, r: Restriction) -> None:
         self.db.execute(
-            "INSERT INTO restrictions VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (r.id, r.kind, r.value, r.lat, r.lng, r.edge_id, r.note, r.source, r.reported_by, r.created_at, r.client_ref),
+            "INSERT INTO restrictions (id, kind, value, lat, lng, edge_id, note, source, reported_by, created_at, client_ref,"
+            " text, confirms, disputes, last_confirmed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (r.id, r.kind, r.value, r.lat, r.lng, r.edge_id, r.note, r.source, r.reported_by, r.created_at, r.client_ref,
+             r.text, r.confirms, r.disputes, r.last_confirmed or r.created_at),
+        )
+        self.db.commit()
+
+    def _save_counts(self, r: Restriction) -> None:
+        self.db.execute(
+            "UPDATE restrictions SET confirms=?, disputes=?, last_confirmed=?, value=? WHERE id=?",
+            (r.confirms, r.disputes, r.last_confirmed, r.value, r.id),
         )
         self.db.commit()
 
@@ -184,6 +195,8 @@ class Store:
         with self.lock:
             return list(self.restrictions.values())
 
+    MERGE_KM = 1.0
+
     def add_restriction(
         self,
         kind: str,
@@ -193,22 +206,61 @@ class Store:
         note: str,
         reported_by: str | None,
         client_ref: str | None = None,
+        text: str = "",
     ) -> tuple[Restriction, bool]:
-        """Save a driver-reported restriction. Safe to repeat: the same ``client_ref``
-        returns the first record instead of a duplicate. Returns (record, created)."""
+        """Save a driver-reported restriction. Returns (record, created).
+
+        Safe to repeat: the same ``client_ref`` returns the first record. A new report of
+        the same kind (and the same limit, if it has one) within a kilometre of an active
+        one is not a second pin: it confirms the existing one, so the knowledge base
+        carries "confirmed by N drivers" instead of duplicates.
+        """
         with self.lock:
             if client_ref:
                 for r in self.restrictions.values():
                     if r.client_ref == client_ref:
                         return r, False
+            for r in self.restrictions.values():
+                if (
+                    r.kind == kind
+                    and r.active
+                    and (r.value is None or value is None or abs(r.value - value) < 0.05)
+                    and geo.haversine_km((lat, lng), (r.lat, r.lng)) <= self.MERGE_KM
+                ):
+                    r.confirms += 1
+                    r.last_confirmed = time.time()
+                    if r.value is None and value is not None:
+                        r.value = value
+                    if text and text not in r.text:
+                        r.text = (r.text + " | " + text)[-400:] if r.text else text
+                    self._save_counts(r)
+                    self.log(reported_by, "hazard_confirm", {"restriction": r.id, "kind": kind, "confirms": r.confirms})
+                    return r, False
             rid = f"D{len([r for r in self.restrictions.values() if r.source == 'driver']) + 1}-{uuid.uuid4().hex[:4]}"
+            now = time.time()
             r = Restriction(
-                rid, kind, value, lat, lng, geo.nearest_edge(lat, lng), note, "driver", reported_by, time.time(), client_ref
+                rid, kind, value, lat, lng, geo.nearest_edge(lat, lng), note, "driver", reported_by, now, client_ref,
+                text=text, confirms=1, disputes=0, last_confirmed=now,
             )
             self._insert(r)
             self.restrictions[rid] = r
             self.log(reported_by, "hazard_report", {"restriction": rid, "kind": kind, "value": value})
             return r, True
+
+    def vote(self, rid: str, truck_id: str | None, still_there: bool) -> Restriction | None:
+        """A driver says a reported hazard is still there (confirm) or gone (dispute)."""
+        with self.lock:
+            r = self.restrictions.get(rid)
+            if r is None or r.source == "seed" and False:
+                return None
+            if still_there:
+                r.confirms += 1
+                r.last_confirmed = time.time()
+            else:
+                r.disputes += 1
+            self._save_counts(r)
+            self.log(truck_id, "hazard_confirm" if still_there else "hazard_dispute", {"restriction": rid, "kind": r.kind, "confirms": r.confirms, "disputes": r.disputes})
+            return r
 
     def reset_reports(self) -> None:
         """Remove driver reports and reset every truck to the start (for re-running the demo)."""
@@ -236,6 +288,8 @@ class Store:
                 return []
             out = []
             for r in self.restrictions.values():
+                if not r.active:
+                    continue
                 if not r.edge_id or not lt.route.uses_edge(r.edge_id, lt.km if ahead_only else 0.0):
                     continue
                 k = geo.km_along(lt.route, r.lat, r.lng)
@@ -487,7 +541,9 @@ class Store:
             lat, lng = lt.position()
             t = lt.truck
             remaining = (lt.route.km - lt.km) if lt.route else 0.0
+            nav = self._nav(lt)
             return {
+                **nav,
                 "id": t.id,
                 "plate": t.plate,
                 "driver": t.driver,
@@ -504,10 +560,41 @@ class Store:
                 "last_reroute": lt.last_reroute,
             }
 
+    def _nav(self, lt: LiveTruck) -> dict:
+        """What a driver needs at a glance: the road they are on, the next change of road,
+        the next few reports ahead, and an ETA."""
+        out: dict = {"road": None, "then": None, "ahead": [], "eta_min": None}
+        r = lt.route
+        if r is None:
+            return out
+        span = r.edge_at(lt.km)
+        if span:
+            out["road"] = EDGES[span[0]].road
+            for eid, k0, k1 in r.spans:
+                if k0 >= span[2] - 1e-6 and EDGES[eid].road != out["road"]:
+                    out["then"] = {"road": EDGES[eid].road, "km": round(max(0.0, k0 - lt.km), 1)}
+                    break
+        remaining = max(0.0, r.km - lt.km)
+        out["eta_min"] = round(r.hours * 60 * (remaining / r.km)) if r.km else 0
+        for rest, d in self.restrictions_on_route(lt.truck.id)[:3]:
+            out["ahead"].append(
+                {
+                    "id": rest.id,
+                    "kind": rest.kind,
+                    "value": rest.value,
+                    "km": round(d, 1),
+                    "blocks": rest.blocks(lt.truck),
+                    "confirms": rest.confirms,
+                    "source": rest.source,
+                    "note": rest.note,
+                }
+            )
+        return out
+
     def snapshot(self) -> dict:
         with self.lock:
             return {
                 "trucks": {tid: self.truck_view(tid, after_alert=10**9) for tid in self.trucks},
-                "restrictions": [r.as_dict() for r in self.restrictions.values()],
+                "restrictions": [r.as_dict() for r in self.restrictions.values() if r.active],
                 "sim_factor": self.sim_factor,
             }

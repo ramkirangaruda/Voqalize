@@ -153,3 +153,68 @@ def test_screenshot_phrases_and_close_variants():
     e = CoPilot(s, "driver", "T2", "en")
     assert e.handle("do you understand me").intent == "hear"
     assert e.handle("samajh aa raha hai").intent == "hear"
+
+
+def test_duplicate_reports_merge_into_confirmations():
+    s = Store()
+    a, created = s.add_restriction("low_clearance", 3.5, 28.80, 77.13, "n", "T2", "r1", text="low bridge 3.5")
+    b, created2 = s.add_restriction("low_clearance", 3.5, 28.801, 77.131, "n", "T3", "r2", text="यहाँ 3.5 मीटर का पुल")
+    assert created and not created2 and a.id == b.id and a.confirms == 2
+    assert "3.5" in a.text and "|" in a.text
+    # A different limit nearby is its own report.
+    c, created3 = s.add_restriction("low_clearance", 4.5, 28.80, 77.13, "n", "T1", "r3")
+    assert created3 and c.id != a.id
+
+
+def test_votes_remove_a_hazard_when_more_drivers_say_it_is_gone():
+    s = Store()
+    r, _ = s.add_restriction("police_check", None, 28.80, 77.13, "n", "T2", "x")
+    assert r.active
+    s.vote(r.id, "T1", False)
+    assert r.active  # one confirm (the reporter) vs one "gone": a tie keeps it
+    s.vote(r.id, "T3", False)
+    assert not r.active
+    assert r.id not in [x["id"] for x in s.snapshot()["restrictions"]]
+
+
+def test_retrieval_ranks_route_kind_and_confirmations():
+    from app.retrieval import retrieve
+
+    s = Store()
+    s.start_trip("T2")
+    r, _ = s.add_restriction("pothole", None, 28.84, 77.126, "n", "T3", "p1", text="big potholes near the toll")
+    s.add_restriction("pothole", None, 28.841, 77.126, "n", "T1", "p2")
+    hits = retrieve(s, "T2", "any potholes on the route")
+    assert hits[0].r.id == r.id and hits[0].r.confirms == 2
+    only = retrieve(s, "T2", kind="police_check")
+    assert [h.r.kind for h in only] == ["police_check"]
+    s.vote(r.id, "T1", False)
+    s.vote(r.id, "T3", False)
+    s.vote(r.id, "T2", False)
+    assert all(h.r.id != r.id for h in retrieve(s, "T2", "potholes"))
+
+
+def test_agent_answers_what_has_been_reported_on_my_route():
+    s = Store()
+    s.add_restriction("pothole", None, 28.84, 77.126, "n", "T3", "p1", text="potholes")
+    s.add_restriction("pothole", None, 28.841, 77.126, "n", "T1", "p2", text="potholes")
+    for lang, q in (("en", "what has been reported on my route"), ("hi", "मेरे रास्ते पर क्या रिपोर्ट हुआ है"), ("ta", "என் வழியில் என்ன புகார்கள்")):
+        c = CoPilot(s, "driver", "T2", lang)
+        r = c.handle(q)
+        assert r.intent == "reported" and r.lang == lang, (lang, r.text)
+    en = CoPilot(s, "driver", "T2", "en").handle("what has been reported on my route")
+    assert "confirmed by 2 drivers" in en.text
+    none = CoPilot(Store(), "driver", "T2", "en").handle("any reports of accident")
+    assert none.intent == "reported" and "Nothing" in none.text
+
+
+def test_still_there_and_gone_after_an_approach_alert():
+    s = Store()
+    c = CoPilot(s, "driver", "T3", "en")
+    r, _ = s.add_restriction("police_check", None, 28.84, 77.126, "n", "T2", "q")
+    c.last_approach = r.id
+    assert c.handle("it's still there").intent == "vote" and r.confirms == 2
+    c.last_approach = r.id
+    c.handle("it's gone")
+    assert r.disputes == 1
+    assert c.handle("it's gone").intent != "vote"  # nothing pending now

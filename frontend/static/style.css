@@ -52,7 +52,7 @@ button { font: inherit; cursor: pointer; }
 .truckinfo b { font-size: 15px; }
 .main { display: grid; grid-template-columns: 1fr 420px; min-height: 0; }
 @media (max-width: 900px) { .main { grid-template-columns: 1fr; grid-template-rows: 45vh 1fr; } }
-#map { min-height: 300px; background: #0b0d10; }
+#map { background: #e5e9ef; }
 .side { background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .side section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
 
@@ -106,7 +106,7 @@ button { font: inherit; cursor: pointer; }
 .lane .truckdot { transition: transform 0.6s ease; }
 
 /* map bits */
-.leaflet-container { background: #0b0d10; font: inherit; }
+.leaflet-container { background: #e5e9ef; font: inherit; }
 .hz { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: 15px; border: 2px solid #0f1115; box-shadow: 0 1px 6px rgba(0,0,0,.6); }
 .hz.block { background: var(--danger); }
 .hz.info { background: var(--warn); }
@@ -130,7 +130,7 @@ button { font: inherit; cursor: pointer; }
 .kpi.hl { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
 .panel h3 { margin: 0 0 10px; font-size: 15px; }
-#fleetmap { height: 380px; border-radius: 10px; }
+
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--line); }
 th { color: var(--text-2); font-weight: 500; font-size: 12px; }
@@ -152,4 +152,4 @@ td .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; 
 .events .t { color: var(--text-2); font-size: 11px; margin-right: 6px; }
 
 /* Darken the standard OSM tiles so the route and pins stand out. */
-.osm-tiles { filter: invert(1) hue-rotate(180deg) brightness(0.85) contrast(0.9) saturate(0.6); }
+.fleetpage .osm-tiles { filter: none; }
