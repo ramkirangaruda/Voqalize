@@ -128,7 +128,7 @@ button { font: inherit; cursor: pointer; }
 .kpi .v { font-size: 26px; font-weight: 700; }
 .kpi .k { font-size: 12px; color: var(--text-2); }
 .kpi.hl { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; min-height: 0; }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }
 .panel h3 { margin: 0 0 10px; font-size: 15px; }
 #fleetmap { height: 380px; border-radius: 10px; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
