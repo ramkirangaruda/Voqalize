@@ -87,7 +87,7 @@ export class Agent {
   async startVoice() {
     this.onStatus("connecting");
     // Bundled from @pipecat-ai/client-js and @voqalize/client-transport (see frontend/build).
-    const { PipecatClient, RTVIEvent, createVoqalizeTransport } = await import("./vendor/voice.js");
+    const { PipecatClient, RTVIEvent, createVoqalizeTransport, VoqalizeMediaManager } = await import("./vendor/voice.js");
     const r = await fetch("/api/voice/start", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -98,7 +98,40 @@ export class Agent {
       this.onStatus("error", body.detail || body.error || body.message || `HTTP ${r.status}`);
       return false;
     }
-    const client = new PipecatClient({ transport: createVoqalizeTransport(), enableMic: true, enableCam: false });
+    // The transport plays nothing by itself: the page owns the speaker element. Without
+    // this the call connects, transcripts arrive, and the agent is silent.
+    const audioEl = document.createElement("audio");
+    audioEl.autoplay = true;
+    audioEl.playsInline = true;
+    audioEl.style.display = "none";
+    document.body.appendChild(audioEl);
+    const mediaManager = new VoqalizeMediaManager();
+    const detach = mediaManager.bindOutputElement(audioEl);
+    this._cleanup = () => {
+      try { detach(); } catch {}
+      audioEl.srcObject = null;
+      audioEl.remove();
+    };
+    const stopHealth = mediaManager.onCallHealthChanged(({ mic, speaker, connection }) => {
+      if (speaker.state === "blocked") this.onStatus("health", "The browser is blocking the agent's voice. Tap anywhere on the page, or check the tab isn't muted.");
+      else if (speaker.state === "recovering") this.onStatus("health", "The speaker stalled; trying to recover…");
+      else if (mic.state === "failed" || mic.state === "degraded") this.onStatus("health", `Microphone problem (${mic.problem || mic.state}). Check the browser's mic permission and input device.`);
+      else if (connection.downlink === "poor" || connection.downlink === "bad") this.onStatus("health", "Weak connection: the agent's voice may break up.");
+    });
+    const prevCleanup = this._cleanup;
+    this._cleanup = () => { try { stopHealth(); } catch {} prevCleanup(); };
+    const client = new PipecatClient({
+      transport: createVoqalizeTransport({ mediaManager }),
+      enableMic: true,
+      enableCam: false,
+      callbacks: {
+        onTrackStarted: (track, participant) => {
+          if (participant?.local || track.kind !== "audio") return;
+          audioEl.srcObject = new MediaStream([track]);
+          audioEl.play().catch(() => this.onStatus("health", "Tap anywhere on the page to let the browser play the agent's voice."));
+        },
+      },
+    });
     client.on(RTVIEvent.UICommand, (msg) => {
       const m = msg && msg.command ? msg : msg?.data || {};
       this.onAction(m.command, m.payload || {});
@@ -111,6 +144,7 @@ export class Agent {
     });
     client.on(RTVIEvent.Disconnected, () => {
       this.voice = null;
+      this._cleanup?.();
       this.onStatus("ended");
     });
     // The transport wants the headers as a real Headers object.
@@ -132,6 +166,7 @@ export class Agent {
   async stopVoice() {
     const c = this.voice;
     this.voice = null;
+    this._cleanup?.();
     if (c) {
       try {
         await c.disconnectBot();

@@ -170,6 +170,7 @@ const agent = new Agent({
   onStatus: (s, detail) => {
     $("micbtn").classList.toggle("on", s === "live");
     $("micTitle").textContent = s === "live" ? "Listening · tap to end" : s === "connecting" ? "Connecting…" : "Manager voice mode";
+    if (s === "health") $("micSub").textContent = detail;
     if (s === "error") $("micSub").textContent = `Voice failed: ${detail}. Text mode still works.`;
     if (s === "live") $("micSub").textContent = "Voqalize voice call";
   },
