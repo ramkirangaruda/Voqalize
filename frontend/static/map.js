@@ -39,37 +39,84 @@ export function makeMap(el) {
   return map;
 }
 
-export async function drawNetwork(map) {
+export async function drawNetwork(map, fit = null) {
   const g = await (await fetch("/api/graph")).json();
   const layer = L.layerGroup().addTo(map);
   for (const e of g.edges) {
-    L.polyline(e.points, { color: "#5b6272", weight: 3, opacity: 0.55 }).bindTooltip(`${e.road} · ${e.km} km`, { sticky: true }).addTo(layer);
+    L.polyline(e.points, { color: "#9aa3b2", weight: 4, opacity: 0.7 }).bindTooltip(`${e.road} · ${e.km} km`, { sticky: true }).addTo(layer);
   }
   for (const n of g.nodes) {
     const big = n.id === g.start || n.id === g.end;
-    L.circleMarker([n.lat, n.lng], { radius: big ? 7 : 3, color: big ? "#f5a623" : "#8a92a3", fillOpacity: 1, weight: 2 })
+    L.circleMarker([n.lat, n.lng], { radius: big ? 7 : 3, color: big ? "#1a73e8" : "#7b8494", fillColor: big ? "#fff" : "#7b8494", fillOpacity: 1, weight: 3 })
       .bindTooltip(n.name, { permanent: big, direction: "top", className: "" })
       .addTo(layer);
   }
+  if (fit) map.fitBounds(L.latLngBounds(g.nodes.map((n) => [n.lat, n.lng])), fit);
   return g;
 }
 
+const SHORT = {
+  low_clearance: "Low bridge",
+  weight_limit: "Weight limit",
+  road_closed: "Closed",
+  no_entry: "No entry",
+  police_check: "Police",
+  accident: "Accident",
+  pothole: "Potholes",
+  construction: "Roadwork",
+  waterlogging: "Water",
+};
+
+export function hazardTitle(r) {
+  const v = r.value != null ? ` ${r.value}${r.kind === "low_clearance" ? " m" : " t"}` : "";
+  return `${SHORT[r.kind] || r.kind}${v}`;
+}
+
+/** A pin with a short label under it, so a hazard reads at a glance: icon, name, limit. */
 export function hazardMarker(r, blocksMe, fresh = false) {
   const cls = ["hz", blocksMe ? "block" : "info", r.source === "driver" ? "driver" : "", fresh ? "new" : ""].join(" ");
-  const icon = L.divIcon({ className: "", html: `<div class="${cls}">${HAZARD_ICON[r.kind] || "⚠️"}</div>`, iconSize: [30, 30], iconAnchor: [15, 15] });
-  const val = r.value != null ? ` · ${r.value}${r.kind === "low_clearance" ? " m" : " t"}` : "";
-  const who = r.source === "driver" ? `Reported by driver ${r.reported_by || ""}` : "Preloaded sample";
+  const conf = r.source === "driver" && r.confirms > 1 ? ` · ×${r.confirms}` : "";
+  const icon = L.divIcon({
+    className: "",
+    html: `<div class="hzwrap"><div class="${cls}">${HAZARD_ICON[r.kind] || "⚠️"}</div><div class="hzlbl ${blocksMe ? "block" : ""}">${escapeHtml(hazardTitle(r))}${conf}</div></div>`,
+    iconSize: [30, 52],
+    iconAnchor: [15, 15],
+  });
+  const who =
+    r.source === "driver"
+      ? `Reported by a driver${r.confirms > 1 ? `, confirmed by ${r.confirms}` : ""}`
+      : "Preloaded sample, not verified";
+  const quote = r.text ? `<div class="muted small" style="margin-top:4px">“${escapeHtml(r.text.slice(0, 120))}”</div>` : "";
+  const votes =
+    r.source === "driver"
+      ? `<div class="btnrow" style="margin-top:8px"><button class="btn vote-btn" data-id="${r.id}" data-still="1">Still there</button><button class="btn vote-btn" data-id="${r.id}" data-still="0">Gone</button></div>`
+      : "";
   return L.marker([r.lat, r.lng], { icon, zIndexOffset: 500 }).bindPopup(
-    `<b>${HAZARD_LABEL[r.kind] || r.kind}${val}</b><br>${escapeHtml(r.note)}<br><span class="muted small">${who}</span>`,
+    `<b>${HAZARD_LABEL[r.kind] || r.kind}${r.value != null ? " · " + r.value + (r.kind === "low_clearance" ? " m" : " t") : ""}</b>${quote}<div class="muted small" style="margin-top:4px">${who}</div>${votes}`,
   );
 }
+
+// "Still there" / "Gone" buttons in any hazard popup.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest?.(".vote-btn");
+  if (!b) return;
+  b.disabled = true;
+  b.textContent = "Thanks";
+  try {
+    await fetch(`/api/reports/${b.dataset.id}/vote`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ truck_id: new URLSearchParams(location.search).get("truck"), still_there: b.dataset.still === "1" }),
+    });
+  } catch {}
+});
 
 export function truckMarker(t, me = false) {
   const icon = L.divIcon({
     className: "",
-    html: `<div class="truckmk ${me ? "me" : ""}" style="background:${TRUCKS_COLOR(t.id)}">${t.id}</div>`,
-    iconSize: [me ? 40 : 34, me ? 40 : 34],
-    iconAnchor: [me ? 20 : 17, me ? 20 : 17],
+    html: `<div class="truckmk ${me ? "me" : "other"}" style="background:${TRUCKS_COLOR(t.id)}">${t.id}</div>`,
+    iconSize: [me ? 40 : 26, me ? 40 : 26],
+    iconAnchor: [me ? 20 : 13, me ? 20 : 13],
   });
   return L.marker([t.lat, t.lng], { icon, zIndexOffset: me ? 1000 : 800 });
 }

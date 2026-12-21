@@ -104,6 +104,30 @@ See `.env.example` for every variable.
 
 Map tiles are the standard OpenStreetMap tiles (no key), which is fine for a demo.
 
+## The shared hazard knowledge (retrieval, honestly)
+
+Every hazard is one record in SQLite: kind, limit, location, the road it is on, the
+driver's own words, **how many drivers confirmed it**, how many said it is gone, and
+when. This is retrieval, not generation, and it is not embedding search: with a few
+dozen reports on one corridor, place and kind matter far more than semantics, and a
+ranker you can explain is easier to trust on a road.
+
+- **Write.** A spoken report is read back, then saved on "yes". A report of the same
+  kind (and the same limit) within 1 km of an active one *confirms* it instead of
+  adding a second pin. Saving is idempotent, so a retried turn cannot duplicate it.
+- **Vote.** Near a driver-reported hazard the agent asks "still there, or gone?"; the
+  map popups and the bottom card have the same buttons. More "gone" than
+  "confirmed" removes it from every route and map.
+- **Retrieve.** `app/retrieval.py` ranks reports for a question by kind match, word
+  overlap with the driver's words, being on the truck's route ahead (nearer is
+  better) or near the truck, number of confirmations, and recency.
+- **Use.** Routing reads the active reports and avoids what this truck cannot pass.
+  The agent answers "what has been reported on my route?" (also "any police checks
+  reported?") from the top hits, with distances and "confirmed by N drivers".
+  `GET /api/reports?truck=T2&q=...&kind=...` returns the same ranked hits.
+
+Not done: embeddings or free-text semantic search, and expiring old reports.
+
 ## What is real and what is simulated
 
 - Real: the Voqalize voice pipeline (once keys are set), the multilingual intent

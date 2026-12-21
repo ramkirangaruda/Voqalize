@@ -2,106 +2,122 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Highway Saathi · Driver</title>
   <link rel="icon" href="/static/favicon.svg" />
   <link rel="stylesheet" href="/static/vendor/leaflet.css" />
   <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/driver.css" />
   <script src="/static/vendor/leaflet.js"></script>
 </head>
-<body>
-<div class="app">
-  <header class="topbar">
-    <a class="brand" href="/" style="text-decoration:none;color:inherit">
-      <img class="logo" src="/static/favicon.svg" alt="" /> Highway Saathi
-    </a>
-    <div class="truckinfo">
-      <b id="plate">…</b>
-      <span class="muted small" id="specs"></span>
+<body class="drv">
+<div id="map"></div>
+
+<!-- top: where to, who, status -->
+<header class="top">
+  <button class="round" id="menuBtn" aria-label="More">☰</button>
+  <div class="dest">
+    <div class="small muted">Driving to</div>
+    <b>Manesar</b>
+  </div>
+  <span class="pill" id="status">not started</span>
+</header>
+<div id="banner"><span class="icon">⚠️</span><div><div id="bannerTitle"></div><div class="body" id="bannerBody"></div></div></div>
+
+<!-- what Saathi just said -->
+<div id="caption"><span id="captionText"></span></div>
+
+<!-- bottom card, like a navigation sheet -->
+<section class="sheet" id="sheet">
+  <div class="instr">
+    <div class="arrow" id="arrow">⬆</div>
+    <div class="txt">
+      <div class="big" id="instrMain">Ready to go</div>
+      <div class="sub" id="instrSub">Tap Start, or say “सफ़र शुरू करो”</div>
     </div>
-    <span class="pill" id="status">idle</span>
-    <div class="spacer"></div>
-    <label class="small muted">Truck
-      <select id="truck">
-        <option value="T1">T1 · Gurpreet (4.2 m, 31 t)</option>
-        <option value="T2">T2 · Ramesh (3.4 m, 16 t)</option>
-        <option value="T3">T3 · Murugan (3.6 m, 19 t)</option>
-      </select>
-    </label>
-    <label class="small muted">Language
-      <select id="lang">
-        <option value="hi">हिंदी</option>
-        <option value="en">English</option>
-        <option value="ta">தமிழ்</option>
-      </select>
-    </label>
-    <label class="small muted" title="Simulated seconds of driving per real second">Sim speed
-      <input id="sim" type="range" min="5" max="80" step="5" value="20" />
-    </label>
-  </header>
+  </div>
 
-  <div class="main">
-    <div id="map"></div>
-    <aside class="side">
-      <div id="banner"><span class="icon">⚠️</span><div><div id="bannerTitle"></div><div class="body" id="bannerBody"></div></div></div>
+  <div class="eta">
+    <div><b id="etaMin">–</b><span class="small muted"> min</span></div>
+    <div><b id="etaKm">–</b><span class="small muted"> km</span></div>
+    <div><b id="etaClock">–</b><span class="small muted"> arrive</span></div>
+    <div class="truckchip" id="truckchip">…</div>
+  </div>
 
-      <section class="mic">
-        <button class="micbtn" id="micbtn" title="Talk to Saathi">
-          <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
-        </button>
-        <div class="label">
-          <b id="micTitle">Talk to Saathi</b>
-          <span class="muted small" id="micSub">Checking voice…</span>
-        </div>
-      </section>
+  <div class="ahead" id="ahead"></div>
 
-      <section>
-        <div class="trip">
-          <div class="stat"><div class="v" id="remKm">–</div><div class="k">km to Manesar</div></div>
-          <div class="stat"><div class="v" id="remMin">–</div><div class="k">minutes (est.)</div></div>
-          <div class="roads" id="roads">Route not started</div>
-        </div>
-        <div class="btnrow">
-          <button class="btn primary" id="startBtn">Start trip</button>
-          <button class="btn" id="pauseBtn">Pause</button>
-        </div>
-      </section>
+  <div class="actions">
+    <button class="act primary" id="startBtn"><span>▶</span>Start</button>
+    <button class="mic" id="micbtn" aria-label="Talk to Saathi">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+    </button>
+    <button class="act" id="reportBtn"><span>⚠️</span>Report</button>
+  </div>
+  <div class="micsub small muted" id="micSub">Checking voice…</div>
+</section>
 
-      <section class="lane">
-        <svg viewBox="0 0 120 70" aria-label="Simulated lane view">
-          <polygon points="35,70 52,0 68,0 85,70" fill="#1b1f27" />
-          <line x1="35" y1="70" x2="52" y2="0" stroke="#e8e8e8" stroke-width="2" />
-          <line x1="85" y1="70" x2="68" y2="0" stroke="#e8e8e8" stroke-width="2" />
-          <line x1="60" y1="70" x2="60" y2="0" stroke="#f5a623" stroke-width="1.5" stroke-dasharray="6 6" />
-          <g class="truckdot" id="laneTruck"><rect x="51" y="48" width="18" height="16" rx="3" fill="#e76624" /></g>
-        </svg>
-        <div>
-          <b>Lane assist</b> <span class="pill sim">simulated</span>
-          <div class="btnrow">
-            <button class="btn" data-drift="left">Drift left</button>
-            <button class="btn" data-drift="right">Drift right</button>
-          </div>
-        </div>
-      </section>
-
-      <div id="confirm">
-        <h4 id="confirmTitle">Report hazard?</h4>
-        <div class="muted small">Saved with your current location for every driver.</div>
-        <div class="btnrow">
-          <button class="btn primary" id="confirmYes">Save</button>
-          <button class="btn" id="confirmNo">Cancel</button>
-        </div>
-      </div>
-
-      <div class="chips" id="chips"></div>
-      <div class="log" id="log"></div>
-      <form class="composer" id="composer">
-        <input id="input" placeholder="Type or tap a chip… e.g. यहाँ साढ़े तीन मीटर का पुल है" autocomplete="off" />
-        <button class="btn primary">Send</button>
-      </form>
-    </aside>
+<!-- confirm a spoken report -->
+<div id="confirm">
+  <h4 id="confirmTitle">Report hazard?</h4>
+  <div class="muted small">Saved at your location for every driver.</div>
+  <div class="btnrow">
+    <button class="btn primary" id="confirmYes">Save</button>
+    <button class="btn" id="confirmNo">Cancel</button>
   </div>
 </div>
+
+<!-- quick report: big icons -->
+<div class="overlay" id="reportSheet">
+  <div class="panelcard">
+    <div class="rowhead"><b>Report what you see</b><button class="round sm" data-close>✕</button></div>
+    <div class="grid" id="reportGrid"></div>
+    <div class="muted small" style="margin-top:8px">Or just say it: “यहाँ साढ़े तीन मीटर का पुल है”.</div>
+  </div>
+</div>
+
+<!-- everything else, tucked away -->
+<aside class="drawer" id="drawer">
+  <div class="rowhead"><b>Highway Saathi</b><button class="round sm" data-close>✕</button></div>
+  <div class="field"><label>Truck
+    <select id="truck">
+      <option value="T1">T1 · Gurpreet (4.2 m, 31 t)</option>
+      <option value="T2">T2 · Ramesh (3.4 m, 16 t)</option>
+      <option value="T3">T3 · Murugan (3.6 m, 19 t)</option>
+    </select></label>
+    <label>Language
+    <select id="lang">
+      <option value="hi">हिंदी</option>
+      <option value="en">English</option>
+      <option value="ta">தமிழ்</option>
+    </select></label>
+    <label class="small muted" title="Simulated seconds of driving per real second">Sim speed
+      <input id="sim" type="range" min="5" max="80" step="5" value="20" /></label>
+  </div>
+  <div class="field">
+    <b>Lane assist</b> <span class="pill sim">simulated</span>
+    <div class="lane">
+      <svg viewBox="0 0 120 70" aria-label="Simulated lane view">
+        <polygon points="35,70 52,0 68,0 85,70" fill="#1b1f27" />
+        <line x1="35" y1="70" x2="52" y2="0" stroke="#e8e8e8" stroke-width="2" />
+        <line x1="85" y1="70" x2="68" y2="0" stroke="#e8e8e8" stroke-width="2" />
+        <line x1="60" y1="70" x2="60" y2="0" stroke="#f5a623" stroke-width="1.5" stroke-dasharray="6 6" />
+        <g class="truckdot" id="laneTruck"><rect x="51" y="48" width="18" height="16" rx="3" fill="#e76624" /></g>
+      </svg>
+      <div class="btnrow">
+        <button class="btn" data-drift="left">Drift left</button>
+        <button class="btn" data-drift="right">Drift right</button>
+        <button class="btn" id="pauseBtn">Pause</button>
+      </div>
+    </div>
+  </div>
+  <div class="chips" id="chips"></div>
+  <div class="log" id="log"></div>
+  <form class="composer" id="composer">
+    <input id="input" placeholder="Type to Saathi…" autocomplete="off" />
+    <button class="btn primary">Send</button>
+  </form>
+  <a class="small" href="/" style="padding:10px 14px;display:block">← Home</a>
+</aside>
 <script type="module" src="/static/driver.js"></script>
 </body>
 </html>

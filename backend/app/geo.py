@@ -141,8 +141,21 @@ class Restriction:
     reported_by: str | None = None
     created_at: float = 0.0
     client_ref: str | None = None
+    # What the shared knowledge base keeps beyond the pin: the driver's own words,
+    # how many drivers confirmed it, how many said it is gone, and when it was last
+    # confirmed. A report with more "gone" than "confirmed" stops counting.
+    text: str = ""
+    confirms: int = 1
+    disputes: int = 0
+    last_confirmed: float = 0.0
+
+    @property
+    def active(self) -> bool:
+        return self.disputes <= self.confirms
 
     def blocks(self, truck: Truck) -> bool:
+        if not self.active:
+            return False
         if self.kind == "low_clearance" and self.value is not None:
             return self.value < truck.height_m + 0.1
         if self.kind == "weight_limit" and self.value is not None:
@@ -161,6 +174,11 @@ class Restriction:
             "source": self.source,
             "reported_by": self.reported_by,
             "created_at": self.created_at,
+            "text": self.text,
+            "confirms": self.confirms,
+            "disputes": self.disputes,
+            "last_confirmed": self.last_confirmed or self.created_at,
+            "active": self.active,
         }
 
 
