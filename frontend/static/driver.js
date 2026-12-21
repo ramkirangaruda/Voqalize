@@ -1,5 +1,5 @@
-import { Agent } from "./agent.js";
-import { chime, drawNetwork, escapeHtml, hazardMarker, hazardTitle, HAZARD_ICON, makeMap, truckMarker } from "./map.js";
+import { Agent } from "./agent.js?v=3";
+import { chime, drawNetwork, escapeHtml, hazardMarker, hazardTitle, HAZARD_ICON, makeMap, truckMarker } from "./map.js?v=3";
 
 const qs = new URLSearchParams(location.search);
 const truckId = ["T1", "T2", "T3"].includes(qs.get("truck")) ? qs.get("truck") : "T2";
@@ -33,7 +33,13 @@ const REPORTS = [
 // ── map ────────────────────────────────────────────────────
 const map = makeMap("map");
 map.zoomControl?.remove();
-drawNetwork(map, { padding: [30, 30] });
+const desktop = () => window.innerWidth >= 800;
+// Keep what we fit clear of the cards: the left column on a desktop, the bottom sheet on a phone.
+const fitPad = () => ({
+  paddingTopLeft: [desktop() ? 470 : 30, 90],
+  paddingBottomRight: [30, desktop() ? 30 : Math.round($("sheet").getBoundingClientRect().height) + 20],
+});
+drawNetwork(map, fitPad());
 const oldRouteLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
 const hazardLayer = L.layerGroup().addTo(map);
@@ -67,7 +73,7 @@ function drawRoute(route) {
   L.polyline(route.points, { color: "#fff", weight: 11, opacity: 1 }).addTo(routeLayer);
   L.polyline(route.points, { color: "#1a73e8", weight: 7, opacity: 1 }).addTo(routeLayer);
   if (firstFit) {
-    map.fitBounds(L.latLngBounds(route.points).pad(0.2), { paddingBottom: sheetPadding() });
+    map.fitBounds(L.latLngBounds(route.points).pad(0.1), fitPad());
     firstFit = false;
   }
 }

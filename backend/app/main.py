@@ -44,7 +44,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
@@ -87,6 +87,19 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Highway Saathi", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def revalidate_assets(request, call_next):
+    """Pages and scripts change with every release. Without an explicit policy a browser
+    may reuse a stale copy from its heuristic cache and mix old scripts with new ones
+    (a module that imports a name the cached file lacks fails and the page stays blank).
+    ``no-cache`` makes it revalidate each time; unchanged files still cost only a 304."""
+    resp = await call_next(request)
+    path = request.url.path
+    if path in ("/", "/driver", "/fleet") or path.startswith("/static"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
 
 
 # ─── pages ────────────────────────────────────────────────────────────────

@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Highway Saathi · Driver</title>
   <link rel="icon" href="/static/favicon.svg" />
-  <link rel="stylesheet" href="/static/vendor/leaflet.css" />
-  <link rel="stylesheet" href="/static/style.css" />
-  <link rel="stylesheet" href="/static/driver.css" />
-  <script src="/static/vendor/leaflet.js"></script>
+  <link rel="stylesheet" href="/static/vendor/leaflet.css?v=3" />
+  <link rel="stylesheet" href="/static/style.css?v=3" />
+  <link rel="stylesheet" href="/static/driver.css?v=3" />
+  <script src="/static/vendor/leaflet.js?v=3"></script>
 </head>
 <body class="drv">
 <div id="map"></div>
@@ -118,6 +118,19 @@
   </form>
   <a class="small" href="/" style="padding:10px 14px;display:block">← Home</a>
 </aside>
-<script type="module" src="/static/driver.js"></script>
+<script type="module" src="/static/driver.js?v=3"></script>
+<script>
+  // If a page script fails to load (for example a stale cached file), say so instead of showing a blank map.
+  function sayBroken(msg) {
+    if (document.getElementById("broken")) return;
+    var d = document.createElement("div");
+    d.id = "broken";
+    d.style.cssText = "position:fixed;z-index:9999;left:50%;top:12px;transform:translateX(-50%);background:#b3261e;color:#fff;padding:10px 16px;border-radius:12px;font:14px system-ui;max-width:90%";
+    d.textContent = "This page didn't load properly (" + msg + "). Press Ctrl+Shift+R to reload it fresh.";
+    document.body.appendChild(d);
+  }
+  window.addEventListener("error", function (e) { sayBroken(e.message || "script error"); });
+  window.addEventListener("unhandledrejection", function (e) { sayBroken(String(e.reason)); });
+</script>
 </body>
 </html>

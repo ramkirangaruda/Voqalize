@@ -1,5 +1,5 @@
-import { Agent } from "./agent.js";
-import { TRUCK_COLORS, drawNetwork, escapeHtml, hazardMarker, makeMap, truckMarker } from "./map.js";
+import { Agent } from "./agent.js?v=3";
+import { TRUCK_COLORS, drawNetwork, escapeHtml, hazardMarker, makeMap, truckMarker } from "./map.js?v=3";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
