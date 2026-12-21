@@ -1,0 +1,237 @@
+import { Agent } from "./agent.js";
+import { TRUCK_COLORS, drawNetwork, escapeHtml, hazardMarker, makeMap, truckMarker } from "./map.js";
+
+const $ = (id) => document.getElementById(id);
+const qs = new URLSearchParams(location.search);
+let lang = ["hi", "en", "ta"].includes(qs.get("lang")) ? qs.get("lang") : "en";
+$("lang").value = lang;
+$("lang").onchange = (e) => (location.search = `?lang=${e.target.value}`);
+
+const CHIPS = {
+  en: ["Give me the summary", "Which trucks had warnings?", "Fuel cost?", "Where are the trucks?", "What did drivers report?", "How is Ramesh doing?", "Show all"],
+  hi: ["सारांश बताओ", "किन ट्रकों को चेतावनी मिली?", "डीज़ल कितना लगा?", "ट्रक कहाँ हैं?", "ड्राइवरों ने क्या रिपोर्ट किया?", "रमेश का हाल बताओ", "सब दिखाओ"],
+  ta: ["சுருக்கம் சொல்லு", "எந்த லாரிக்கு எச்சரிக்கை?", "டீசல் செலவு?", "லாரிகள் எங்கே?", "டிரைவர் புகார்கள்?", "முருகன் எப்படி?", "எல்லா லாரிகள்"],
+};
+
+const fmt = new Intl.NumberFormat("en-IN");
+const map = makeMap("fleetmap");
+drawNetwork(map);
+const hazardLayer = L.layerGroup().addTo(map);
+const routeLayer = L.layerGroup().addTo(map);
+const truckLayer = L.layerGroup().addTo(map);
+const trucks = new Map();
+let filter = { ids: null, metric: "km", title: "All trucks · last 7 days" };
+let focus = null;
+let data = null;
+
+function render() {
+  if (!data) return;
+  const t = data.total;
+  $("kTrips").textContent = fmt.format(t.trips);
+  $("kKm").textContent = fmt.format(Math.round(t.km));
+  $("kFuel").textContent = fmt.format(Math.round(t.fuel_l));
+  $("kInr").textContent = fmt.format(t.fuel_inr);
+  $("kWarn").textContent = fmt.format(t.warnings);
+  $("kRep").textContent = fmt.format(t.reports);
+  document.querySelectorAll(".kpi").forEach((k) => k.classList.toggle("hl", k.dataset.metric === filter.metric));
+  $("filterPill").textContent = filter.title;
+  $("assump").textContent = `Estimates: diesel from each truck's assumed mileage (km/l) at ₹${data.diesel_inr_per_l}/l. Trips before today are generated sample history.`;
+
+  const rows = Object.values(data.trucks);
+  $("rows").innerHTML = rows
+    .map((p) => {
+      const dim = filter.ids && !filter.ids.includes(p.id);
+      const cls = [dim ? "dim" : "", focus === p.id ? "focus" : ""].join(" ");
+      return `<tr class="${cls}" data-id="${p.id}">
+        <td><span class="dot" style="background:${TRUCK_COLORS[p.id]}"></span><b>${p.id}</b> ${escapeHtml(p.driver)}<div class="muted small">${escapeHtml(p.plate)} · ${p.height_m} m · ${p.gvw_t} t</div></td>
+        <td><span class="status ${p.status}">${p.status}</span></td>
+        <td class="num">${p.trips}</td>
+        <td class="num">${fmt.format(Math.round(p.km))}</td>
+        <td class="num">${fmt.format(Math.round(p.fuel_l))}</td>
+        <td class="num">${p.warnings}</td>
+        <td class="num">${p.reports}</td>
+      </tr>`;
+    })
+    .join("");
+
+  const max = Math.max(1, ...data.daily.map((d) => d.km));
+  $("chart").innerHTML = data.daily
+    .map((d) => {
+      const day = new Date(d.day_start * 1000 + 86400000).toLocaleDateString("en-IN", { weekday: "short" });
+      const h = Math.round((d.km / max) * 100);
+      return `<div class="bar" data-tip="${day}: ${fmt.format(Math.round(d.km))} km, ${d.warnings} warnings"><div class="fill" style="height:${h}%"></div><div class="lbl">${day}</div></div>`;
+    })
+    .join("");
+
+  for (const [id, tv] of Object.entries(data.trucks_live)) {
+    let m = trucks.get(id);
+    if (!m) {
+      m = truckMarker(tv).addTo(truckLayer).bindTooltip(`${id} · ${tv.driver}`, { direction: "top" });
+      trucks.set(id, m);
+    }
+    m.setLatLng([tv.lat, tv.lng]);
+    m.setOpacity(filter.ids && !filter.ids.includes(id) ? 0.3 : 1);
+  }
+  routeLayer.clearLayers();
+  for (const [id, tv] of Object.entries(data.trucks_live)) {
+    if (!tv.route || tv.status === "idle") continue;
+    if (filter.ids && !filter.ids.includes(id)) continue;
+    L.polyline(tv.route.points, { color: TRUCK_COLORS[id], weight: focus === id ? 6 : 3, opacity: 0.85 }).addTo(routeLayer);
+  }
+  hazardLayer.clearLayers();
+  for (const r of data.restrictions) hazardMarker(r, ["road_closed", "no_entry", "low_clearance", "weight_limit"].includes(r.kind)).addTo(hazardLayer);
+
+  $("events").innerHTML = data.events.length
+    ? data.events
+        .map((e) => `<div><span class="t">${new Date(e.ts * 1000).toLocaleTimeString("en-IN")}</span><b>${e.truck_id || ""}</b> ${describe(e)}</div>`)
+        .join("")
+    : '<div class="muted">No live activity yet. Open a driver page and start a trip.</div>';
+}
+
+function describe(e) {
+  const d = e.detail || {};
+  switch (e.kind) {
+    case "trip_start":
+      return `started a trip via ${escapeHtml((d.roads || []).join(" → "))}`;
+    case "trip_end":
+      return `arrived, ${d.km} km`;
+    case "hazard_report":
+      return `reported <b>${escapeHtml(d.kind)}</b>${d.value != null ? " " + d.value : ""} by voice`;
+    case "reroute":
+      return `rerouted around ${escapeHtml((d.blockers || []).join(", "))} → ${escapeHtml((d.new_roads || []).join(" → "))}`;
+    case "lane_drift":
+      return `lane drift ${escapeHtml(d.side)} (simulated)`;
+    case "restriction_alert":
+      return `warned: restriction ${escapeHtml(d.restriction)} ahead`;
+    default:
+      return escapeHtml(e.kind);
+  }
+}
+
+// Hover tooltip for the bars.
+const tip = $("tip");
+$("chart").addEventListener("mousemove", (e) => {
+  const bar = e.target.closest(".bar");
+  if (!bar) return (tip.style.display = "none");
+  tip.textContent = bar.dataset.tip;
+  tip.style.display = "block";
+  tip.style.left = e.clientX + 12 + "px";
+  tip.style.top = e.clientY - 30 + "px";
+});
+$("chart").addEventListener("mouseleave", () => (tip.style.display = "none"));
+
+// Stats (7 days) and the live snapshot come from two endpoints.
+async function load() {
+  try {
+    const [stats, live] = await Promise.all([fetch("/api/fleet").then((r) => r.json()), fetch("/api/state").then((r) => r.json())]);
+    data = { ...stats, trucks_live: live.trucks, restrictions: live.restrictions };
+    render();
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+// ── manager voice mode ─────────────────────────────────────
+function addMsg(text, who) {
+  const d = document.createElement("div");
+  d.className = `msg ${who}`;
+  d.textContent = text;
+  $("log").appendChild(d);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+const actions = {
+  fleet_filter(p) {
+    filter = { ids: p.truck_ids.length === 3 ? null : p.truck_ids, metric: p.metric, title: p.title };
+    focus = null;
+    render();
+  },
+  fleet_focus(p) {
+    focus = p.truck_id;
+    filter = { ids: [p.truck_id], metric: "km", title: `Truck ${p.truck_id}` };
+    render();
+  },
+  focus_map(p) {
+    map.flyTo([p.lat, p.lng], p.zoom || 11, { duration: 1.2 });
+  },
+  set_language(p) {
+    if (p.lang) lang = p.lang;
+    renderChips();
+  },
+};
+
+const agent = new Agent({
+  role: "manager",
+  truckId: "T1",
+  lang,
+  onReply: (t) => addMsg(t, "bot"),
+  onUser: (t) => addMsg(t, "user"),
+  onAction: (c, p) => (actions[c] ? actions[c](p) : console.debug("unknown command", c, p)),
+  onStatus: (s, detail) => {
+    $("micbtn").classList.toggle("on", s === "live");
+    $("micTitle").textContent = s === "live" ? "Listening · tap to end" : s === "connecting" ? "Connecting…" : "Manager voice mode";
+    if (s === "error") $("micSub").textContent = `Voice failed: ${detail}. Text mode still works.`;
+    if (s === "live") $("micSub").textContent = "Voqalize voice call";
+  },
+});
+
+function renderChips() {
+  $("chips").innerHTML = "";
+  for (const t of CHIPS[lang] || CHIPS.en) {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.textContent = t;
+    b.onclick = () => agent.send(t);
+    $("chips").appendChild(b);
+  }
+}
+
+let voiceOn = false;
+Agent.voiceAvailable().then((ok) => {
+  voiceOn = ok;
+  $("micSub").textContent = ok ? "Tap to ask by voice (Voqalize)" : "Voice is off on this server, so replies are text. Tap to have the browser read them aloud.";
+});
+$("micbtn").onclick = async () => {
+  if (!voiceOn) {
+    agent.speakAloud = !agent.speakAloud;
+    $("micbtn").classList.toggle("on", agent.speakAloud);
+    return;
+  }
+  if (agent.inCall) await agent.stopVoice();
+  else await agent.startVoice();
+};
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const t = $("input").value.trim();
+  $("input").value = "";
+  if (t) agent.send(t);
+};
+$("rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr");
+  if (tr) actions.fleet_focus({ truck_id: tr.dataset.id });
+});
+$("reset").onclick = async () => {
+  if (!confirmReset()) return;
+  await fetch("/api/reset", { method: "POST" });
+  load();
+};
+function confirmReset() {
+  // Avoid a blocking dialog: a second click within 3 s confirms.
+  const b = $("reset");
+  if (b.dataset.armed) {
+    delete b.dataset.armed;
+    b.textContent = "Reset demo";
+    return true;
+  }
+  b.dataset.armed = "1";
+  b.textContent = "Click again to reset";
+  setTimeout(() => {
+    delete b.dataset.armed;
+    b.textContent = "Reset demo";
+  }, 3000);
+  return false;
+}
+
+renderChips();
+load().then(() => agent.greet());
+setInterval(load, 2000);

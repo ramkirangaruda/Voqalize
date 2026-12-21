@@ -1,0 +1,828 @@
+"""The co-pilot's conversation logic, with no voice and no model in it.
+
+``CoPilot.handle(text)`` turns one thing the driver (or fleet manager) said into
+a ``Reply``: a short line to speak, in the caller's language, and the screen
+actions that go with it. The Voqalize brain (``brain.py``) speaks that line; the
+text mode (``/api/chat``) returns it as JSON. Both run exactly this code.
+
+Intent matching is deterministic keyword rules in English, Hindi (Devanagari and
+romanised) and Tamil. That keeps the demo repeatable and the safety logic
+(restriction checks, rerouting) out of a language model's hands. Lines starting
+with ``[sensor]`` are not speech: the page sends them for simulated events such as
+a lane drift or a new restriction on the route, so the agent can speak up
+without being asked.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from dataclasses import dataclass, field
+
+from voqalize.sdk import Action
+
+from . import geo
+from .actions import (
+    AddHazardPin,
+    ClearCard,
+    ConfirmReport,
+    FleetFilter,
+    FleetFocus,
+    FocusMap,
+    SetLanguage,
+    ShowRoute,
+    ShowWarning,
+    TripState,
+)
+from .geo import NODES, TRUCKS, Restriction
+from .lang import SUPPORTED, detect, num, parse_number
+from .store import Store
+
+SENSOR = "[sensor]"
+
+
+@dataclass
+class Reply:
+    text: str
+    lang: str
+    actions: list[Action] = field(default_factory=list)
+    intent: str = ""
+
+
+# ─── vocabulary ───────────────────────────────────────────────────────────
+
+KIND_LABEL = {
+    "low_clearance": {"en": "low bridge", "hi": "नीचा पुल", "ta": "தாழ்வான பாலம்"},
+    "weight_limit": {"en": "weight limit", "hi": "वज़न सीमा", "ta": "எடை வரம்பு"},
+    "road_closed": {"en": "road closed", "hi": "सड़क बंद", "ta": "சாலை மூடல்"},
+    "no_entry": {"en": "no entry for trucks", "hi": "ट्रकों की नो एंट्री", "ta": "லாரிகளுக்கு நோ என்ட்ரி"},
+    "police_check": {"en": "police check", "hi": "पुलिस चेकिंग", "ta": "போலீஸ் சோதனை"},
+    "accident": {"en": "accident", "hi": "दुर्घटना", "ta": "விபத்து"},
+    "pothole": {"en": "potholes", "hi": "गड्ढे", "ta": "பள்ளங்கள்"},
+    "construction": {"en": "construction work", "hi": "निर्माण कार्य", "ta": "கட்டுமான பணி"},
+    "waterlogging": {"en": "waterlogging", "hi": "जलभराव", "ta": "தண்ணீர் தேக்கம்"},
+}
+
+ROAD_SPOKEN = {
+    "NH44": {"hi": "एन एच चवालीस", "ta": "என் எச் நாற்பத்தி நான்கு"},
+    "UER-II": {"hi": "यू ई आर टू", "ta": "யு இ ஆர் டூ"},
+    "Dwarka Expressway": {"hi": "द्वारका एक्सप्रेसवे", "ta": "துவாரகா எக்ஸ்பிரஸ்வே"},
+    "NH48": {"hi": "एन एच अड़तालीस", "ta": "என் எச் நாற்பத்தி எட்டு"},
+    "KMP Expressway": {"hi": "के एम पी एक्सप्रेसवे", "ta": "கே எம் பி எக்ஸ்பிரஸ்வே"},
+    "Outer Ring Road": {"hi": "आउटर रिंग रोड", "ta": "அவுட்டர் ரிங் ரோடு"},
+    "Ring Road": {"hi": "रिंग रोड", "ta": "ரிங் ரோடு"},
+    "NH9 Rohtak Road": {"hi": "रोहतक रोड", "ta": "ரோதக் ரோடு"},
+    "Bahadurgarh link": {"hi": "बहादुरगढ़ लिंक रोड", "ta": "பகதூர்கர் லிங்க் ரோடு"},
+}
+
+PLACE_SPOKEN = {
+    "KUN": {"hi": "कुंडली", "ta": "குண்ட்லி"},
+    "ALI": {"hi": "अलीपुर", "ta": "அலிபூர்"},
+    "MUK": {"hi": "मुकरबा चौक", "ta": "முக்கர்பா சௌக்"},
+    "PEE": {"hi": "पीरागढ़ी", "ta": "பீராகடி"},
+    "DHK": {"hi": "धौला कुआँ", "ta": "தௌலா குவான்"},
+    "MAH": {"hi": "महिपालपुर", "ta": "மஹிபால்பூர்"},
+    "GTL": {"hi": "खेड़की दौला टोल", "ta": "கேர்கி தௌலா டோல்"},
+    "MAN": {"hi": "मानेसर", "ta": "மானேசர்"},
+    "BAW": {"hi": "बवाना", "ta": "பவானா"},
+    "MUN": {"hi": "मुंडका", "ta": "முண்ட்கா"},
+    "DWK": {"hi": "द्वारका", "ta": "துவாரகா"},
+    "BAH": {"hi": "बहादुरगढ़", "ta": "பகதூர்கர்"},
+    "ASA": {"hi": "असौधा", "ta": "அசௌதா"},
+    "FAR": {"hi": "फ़र्रुख़नगर", "ta": "ஃபரூக்நகர்"},
+}
+
+DRIVER_NAMES = {
+    "T1": ["gurpreet", "गुरप्रीत", "குர்ப்ரீத்"],
+    "T2": ["ramesh", "रमेश", "ரமேஷ்"],
+    "T3": ["murugan", "मुरुगन", "முருகன்"],
+}
+
+
+def road(name: str, lang: str) -> str:
+    return ROAD_SPOKEN.get(name, {}).get(lang, name)
+
+
+def place(node_id: str, lang: str) -> str:
+    return PLACE_SPOKEN.get(node_id, {}).get(lang, NODES[node_id].name)
+
+
+def label(kind: str, lang: str) -> str:
+    return KIND_LABEL.get(kind, {}).get(lang, kind.replace("_", " "))
+
+
+def nearest_place(lat: float, lng: float) -> str:
+    return min(NODES.values(), key=lambda n: geo.haversine_km((lat, lng), n.pos)).id
+
+
+def _has(text: str, words: list[str]) -> bool:
+    t = text.lower()
+    for w in words:
+        if re.fullmatch(r"[a-z' ]+", w):
+            if re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", t):
+                return True
+        elif w in t:
+            return True
+    return False
+
+
+# Hazard words, checked in this order (the first match wins).
+HAZARD_WORDS: list[tuple[str, list[str]]] = [
+    ("weight_limit", ["weight", "ton", "tons", "tonne", "tonnes", "टन", "वज़न", "वजन", "भार", "wajan", "vajan", "எடை", "டன்"]),
+    ("no_entry", ["no entry", "नो एंट्री", "प्रवेश निषेध", "entry band", "நோ என்ட்ரி", "நுழைவு இல்லை"]),
+    ("low_clearance", [
+        "low bridge", "bridge", "underpass", "clearance", "height", "overhead", "flyover",
+        "पुल", "अंडरपास", "ऊंचाई", "ऊँचाई", "ऊंचा", "हाइट", "pul", "oonchai", "unchai", "uchai", "height",
+        "பாலம்", "உயரம்", "சுரங்கப்பாதை", "அண்டர்பாஸ்", "ஹைட்",
+    ]),
+    ("road_closed", ["closed", "blocked", "road block", "बंद", "रास्ता बंद", "sadak band", "rasta band", "மூடப்பட்", "மூடல்", "அடைப்பு", "மூடியிருக்கு"]),
+    ("police_check", ["police", "checking", "checkpost", "पुलिस", "चेकिंग", "நாக்கா", "போலீஸ்", "சோதனை", "செக்கிங்"]),
+    ("accident", ["accident", "crash", "एक्सीडेंट", "दुर्घटना", "टक्कर", "விபத்து", "ஆக்சிடென்ட்"]),
+    ("pothole", ["pothole", "potholes", "गड्ढा", "गड्ढे", "gaddha", "gadde", "பள்ளம்"]),
+    ("construction", ["construction", "road work", "निर्माण", "काम चल", "கட்டுமான", "வேலை நடக்"]),
+    ("waterlogging", ["waterlogging", "flooded", "water logging", "जलभराव", "पानी भरा", "paani bhara", "தண்ணீர் தேக்க", "வெள்ளம்"]),
+]
+
+QUESTION_WORDS = ["?", "is there", "any ", "kya", "क्या", "कोई", "koi", "ஏதாவது", "இருக்கா", "உள்ளதா", "இருக்கிறதா"]
+
+W = {
+    "start": ["start", "begin", "navigate", "let's go", "lets go", "go to", "route", "शुरू", "चलो", "चलें", "रास्ता", "रूट", "shuru", "chalo", "raasta", "rasta", "தொடங்கு", "ஆரம்பி", "போகலாம்", "வழி", "ரூட்"],
+    "ahead": ["ahead", "next", "coming up", "on the way", "on my route", "आगे", "रास्ते में", "aage", "raaste", "raste", "முன்னால்", "அடுத்து", "வழியில்"],
+    "far": ["how far", "distance", "eta", "how long", "remaining", "reach", "कितना", "कितनी", "दूर", "कब", "पहुँच", "पहुंच", "kitna", "kitni", "door", "kab", "pahunch", "எவ்வளவு", "தூரம்", "எப்போது", "நேரம்"],
+    "reroute": ["another route", "other route", "different route", "reroute", "alternate", "दूसरा रास्ता", "दूसरा रूट", "doosra", "dusra", "வேறு வழி", "மாற்று வழி"],
+    "pause": ["stop", "pause", "wait", "रुको", "रोको", "ruko", "roko", "நிறுத்து", "நில்லு"],
+    "resume": ["resume", "continue", "carry on", "आगे बढ़ो", "चलते रहो", "chalte raho", "தொடரு", "தொடர்ந்து"],
+    "yes": ["yes", "yeah", "yep", "ok", "okay", "sure", "save", "correct", "haan", "han", "ha", "hanji", "sahi", "theek", "thik", "हाँ", "हां", "हा", "जी", "ठीक", "सही", "सेव", "ஆம்", "ஆமா", "சரி", "சேவ்", "ஓகே"],
+    "no": ["no", "nope", "cancel", "don't", "dont", "wrong", "nahi", "nahin", "mat", "galat", "नहीं", "नही", "ना", "मत", "गलत", "இல்லை", "வேண்டாம்", "தவறு", "கேன்சல்"],
+    "help": ["help", "what can you", "madad", "मदद", "क्या कर सकते", "உதவி"],
+    "summary": ["summary", "overview", "report", "today", "this week", "how is", "how's", "status", "सारांश", "रिपोर्ट", "हाल", "आज", "हफ्ते", "हफ़्ते", "सारा", "saransh", "aaj", "சுருக்கம்", "அறிக்கை", "நிலை", "இன்று"],
+    "warnings": ["warning", "warnings", "violation", "violations", "alert", "alerts", "unsafe", "चेतावनी", "वार्निंग", "गलती", "warning", "எச்சரிக்கை", "வார்னிங்"],
+    "fuel": ["fuel", "diesel", "cost", "spend", "डीजल", "डीज़ल", "ईंधन", "खर्च", "kharcha", "டீசல்", "எரிபொருள்", "செலவு"],
+    "distance": ["distance", "km", "kilometre", "kilometer", "how much did", "दूरी", "किलोमीटर", "चले", "தூரம்", "கிலோமீட்டர்"],
+    "reports": ["reported", "reports", "drivers report", "driver report", "ड्राइवरों ने", "ड्राइवर ने", "डराइवर", "டிரைவர்கள்", "டிரைவர் புகார்", "hazard", "hazards", "restriction", "restrictions", "रिपोर्ट किया", "खतरे", "ख़तरे", "पाबंदी", "புகார்", "ஆபத்து"],
+    "where": ["where", "location", "live", "कहाँ", "कहां", "kahan", "எங்கே", "இருப்பிடம்"],
+    "all": ["show all", "everyone", "all trucks", "reset", "सब दिखाओ", "सारे ट्रक", "எல்லா", "அனைத்து"],
+}
+
+LANG_SWITCH = {
+    "hi": ["hindi", "हिंदी", "हिन्दी", "இந்தி", "ஹிந்தி"],
+    "ta": ["tamil", "तमिल", "தமிழ"],
+    "en": ["english", "अंग्रेज़ी", "अंग्रेजी", "इंग्लिश", "ஆங்கிலம்", "இங்கிலீஷ்"],
+}
+
+
+def _t(lang: str, en: str, hi: str, ta: str) -> str:
+    return {"en": en, "hi": hi, "ta": ta}.get(lang, en)
+
+
+class CoPilot:
+    """One caller's conversation. Holds only what this conversation needs (the
+    language, a report waiting for a yes); everything shared lives in the store."""
+
+    def __init__(self, store: Store, role: str = "driver", truck_id: str = "T2", lang: str | None = None) -> None:
+        self.store = store
+        self.role = "manager" if role == "manager" else "driver"
+        self.truck_id = truck_id if truck_id in TRUCKS else "T2"
+        self.lang = lang if lang in SUPPORTED else (TRUCKS[self.truck_id].lang if self.role == "driver" else "en")
+        self.pending: dict | None = None
+        self.last_warning: str | None = None
+
+    # ─── entry points ─────────────────────────────────────────────────
+
+    def greet(self) -> Reply:
+        L = self.lang
+        if self.role == "manager":
+            return Reply(
+                _t(
+                    L,
+                    "Fleet desk here. Ask me for today's summary, warnings, fuel, or where a truck is.",
+                    "फ़्लीट डेस्क। आज का सारांश, चेतावनी, डीज़ल या किसी ट्रक की जगह पूछिए।",
+                    "ஃப்ளீட் டெஸ்க். இன்றைய சுருக்கம், எச்சரிக்கைகள், டீசல், அல்லது லாரி எங்கே என்று கேளுங்கள்.",
+                ),
+                L,
+                intent="greet",
+            )
+        t = TRUCKS[self.truck_id]
+        first = t.driver.split()[0]
+        return Reply(
+            _t(
+                L,
+                f"Namaste {first}. I'm your co-pilot. Say start trip, what's ahead, or report a hazard.",
+                f"नमस्ते {self._hi_name(first)} जी। मैं आपका को-पायलट हूँ। बोलिए, सफ़र शुरू करो, आगे क्या है, या कोई ख़तरा बताइए।",
+                f"வணக்கம் {self._ta_name(first)}. நான் உங்கள் கோ-பைலட். பயணம் தொடங்கு, முன்னால் என்ன, அல்லது ஆபத்தை சொல்லுங்கள்.",
+            ),
+            L,
+            [SetLanguage(lang=L)],
+            intent="greet",
+        )
+
+    def handle(self, text: str, heard_lang: str = "") -> Reply:
+        text = (text or "").strip()
+        if text.lower().startswith(SENSOR):
+            return self._sensor(text[len(SENSOR):].strip())
+        lang = self._pick_lang(text, heard_lang)
+        switched = None
+        for code, words in LANG_SWITCH.items():
+            if _has(text, words) and re.search(r"(speak|talk|bolo|बोलो|बात|में|mein|switch|change|பேசு|பேசுங்க|ல்)", text.lower()):
+                switched = code
+        if switched:
+            self.lang = switched
+            return Reply(
+                _t(switched, "Okay, I'll speak English.", "ठीक है, अब हिंदी में बात करेंगे।", "சரி, இனி தமிழில் பேசுவோம்."),
+                switched,
+                [SetLanguage(lang=switched)],
+                intent="language",
+            )
+        if lang != self.lang:
+            self.lang = lang
+        if self.role == "manager":
+            return self._manager(text)
+        return self._driver(text)
+
+    # ─── language ─────────────────────────────────────────────────────
+
+    def _pick_lang(self, text: str, heard: str) -> str:
+        heard = (heard or "").split("-")[0].lower()
+        guess = detect(text, self.lang)
+        # Script is the strongest evidence; trust it over the recogniser's tag.
+        if guess in ("hi", "ta") and guess != "en":
+            return guess
+        if heard in SUPPORTED:
+            return heard
+        # One short English word ("ok", "yes") should not flip a Hindi call to English.
+        if guess == "en" and len(text.split()) <= 2:
+            return self.lang
+        return guess
+
+    @staticmethod
+    def _hi_name(first: str) -> str:
+        return {"Gurpreet": "गुरप्रीत", "Ramesh": "रमेश", "Murugan": "मुरुगन"}.get(first, first)
+
+    @staticmethod
+    def _ta_name(first: str) -> str:
+        return {"Gurpreet": "குர்ப்ரீத்", "Ramesh": "ரமேஷ்", "Murugan": "முருகன்"}.get(first, first)
+
+    # ─── driver ───────────────────────────────────────────────────────
+
+    def _driver(self, text: str) -> Reply:
+        L = self.lang
+        if self.pending:
+            if _has(text, W["no"]):
+                self.pending = None
+                return Reply(_t(L, "Okay, not saved.", "ठीक है, सेव नहीं किया।", "சரி, சேமிக்கவில்லை."), L, [ClearCard()], "report_cancel")
+            if self.pending.get("value") is None and self.pending["kind"] in ("low_clearance", "weight_limit"):
+                v = parse_number(text)
+                if v is not None:
+                    self.pending["value"] = v
+                    return self._confirm_pending()
+            if _has(text, W["yes"]):
+                return self._save_pending()
+        kind = self._hazard_kind(text)
+        is_question = _has(text, QUESTION_WORDS)
+        if kind and not is_question:
+            return self._start_report(kind, text)
+        if _has(text, W["help"]):
+            return self._help()
+        if _has(text, W["reroute"]):
+            return self._reroute(asked=True)
+        if _has(text, W["pause"]):
+            self.store.pause(self.truck_id, True)
+            return Reply(_t(L, "Paused.", "रोक दिया।", "நிறுத்தினேன்."), L, [TripState(status="paused")], "pause")
+        if _has(text, W["resume"]):
+            self.store.pause(self.truck_id, False)
+            return Reply(_t(L, "Moving again.", "फिर से चल पड़े।", "மீண்டும் புறப்பட்டோம்."), L, [TripState(status="driving")], "resume")
+        if _has(text, W["far"]) and not _has(text, ["start", "शुरू", "தொடங்கு"]):
+            return self._how_far()
+        if _has(text, W["ahead"]) or (kind and is_question):
+            return self._ahead()
+        if _has(text, W["start"]):
+            return self._start_trip()
+        if _has(text, ["why", "क्यों", "kyon", "kyu", "ஏன்"]) and self.last_warning:
+            return Reply(self.last_warning, L, [], "why")
+        return Reply(
+            _t(
+                L,
+                "Sorry, I didn't catch that. Ask what's ahead, or report a hazard.",
+                "माफ़ कीजिए, समझ नहीं आया। पूछिए आगे क्या है, या कोई ख़तरा बताइए।",
+                "மன்னிக்கவும், புரியவில்லை. முன்னால் என்ன என்று கேளுங்கள், அல்லது ஆபத்தை சொல்லுங்கள்.",
+            ),
+            L,
+            intent="fallback",
+        )
+
+    def _help(self) -> Reply:
+        L = self.lang
+        return Reply(
+            _t(
+                L,
+                "Say start trip, what's ahead, or how far. To report, say for example: low bridge, three and a half metres, here.",
+                "बोलिए सफ़र शुरू करो, आगे क्या है, या कितना दूर है। ख़तरा बताने के लिए बोलिए, जैसे: यहाँ साढ़े तीन मीटर का पुल है।",
+                "பயணம் தொடங்கு, முன்னால் என்ன, அல்லது எவ்வளவு தூரம் என்று சொல்லுங்கள். புகார் செய்ய: இங்கே மூன்றரை மீட்டர் பாலம் என்று சொல்லுங்கள்.",
+            ),
+            L,
+            intent="help",
+        )
+
+    def _route_action(self, rerouted: bool = False, avoided: list[str] | None = None) -> ShowRoute | None:
+        lt = self.store.trucks[self.truck_id]
+        if lt.route is None:
+            return None
+        return ShowRoute(
+            truck_id=self.truck_id,
+            points=[[round(a, 5), round(b, 5)] for a, b in lt.route.points],
+            roads=lt.route.roads,
+            km=round(lt.route.km, 1),
+            minutes=round(lt.route.hours * 60),
+            rerouted=rerouted,
+            avoided=avoided or [],
+        )
+
+    def _main_roads(self, roads: list[str], lang: str, limit: int = 2) -> str:
+        # Prefer the named highways over short links.
+        picked = [r for r in roads if r not in ("NH44", "Bahadurgarh link")][:limit] or roads[:limit]
+        joiner = _t(lang, " and ", " और ", " மற்றும் ")
+        return joiner.join(road(r, lang) for r in picked)
+
+    def _start_trip(self) -> Reply:
+        L = self.lang
+        t = TRUCKS[self.truck_id]
+        lt = self.store.start_trip(self.truck_id)
+        if lt.route is None:
+            return Reply(
+                _t(L, "I can't find a legal route for this truck. Please call the fleet desk.",
+                   "इस ट्रक के लिए कोई सही रास्ता नहीं मिला। फ़्लीट डेस्क को फ़ोन कीजिए।",
+                   "இந்த லாரிக்கு சரியான வழி இல்லை. ஃப்ளீட் டெஸ்க்கை அழையுங்கள்."),
+                L, [], "start_none",
+            )
+        # What would the fastest route be with no restrictions, and what did we avoid?
+        free = geo.shortest_route(geo.START, geo.END, t, [])
+        avoided = [
+            r for r in self.store.list_restrictions()
+            if r.edge_id and r.blocks(t) and free and free.uses_edge(r.edge_id)
+        ]
+        km = lt.route.km
+        mins = round(lt.route.hours * 60)
+        via = self._main_roads(lt.route.roads, L)
+        dest = place("MAN", L) if L != "en" else "Manesar"
+        actions: list[Action] = [a for a in [self._route_action(avoided=[r.id for r in avoided])] if a]
+        actions.append(TripState(status="driving"))
+        if avoided:
+            r = avoided[0]
+            why = self._why_blocked(r, L)
+            self.last_warning = why
+            text = _t(
+                L,
+                f"Trip started. {why} Going via {via}, {num(km, L)} km, about {mins} minutes.",
+                f"सफ़र शुरू। {why} {via} से चलेंगे, {num(round(km), L)} किलोमीटर, लगभग {num(mins, L)} मिनट।",
+                f"பயணம் தொடங்கியது. {why} {via} வழியாக போவோம், {num(round(km), L)} கிலோமீட்டர், சுமார் {num(mins, L)} நிமிடம்.",
+            )
+            actions.append(ShowWarning(level="warn", title=label(r.kind, "en").title(), body=self._why_blocked(r, "en"), restriction_id=r.id))
+        else:
+            text = _t(
+                L,
+                f"Trip started. {dest} is {num(round(km), L)} km via {via}, about {mins} minutes.",
+                f"सफ़र शुरू। {dest} {num(round(km), L)} किलोमीटर है, {via} से, लगभग {num(mins, L)} मिनट।",
+                f"பயணம் தொடங்கியது. {dest} {num(round(km), L)} கிலோமீட்டர், {via} வழியாக, சுமார் {num(mins, L)} நிமிடம்.",
+            )
+        return Reply(text, L, actions, "start")
+
+    def _why_blocked(self, r: Restriction, L: str) -> str:
+        t = TRUCKS[self.truck_id]
+        rd = road(geo.EDGES[r.edge_id].road, L) if r.edge_id else ""
+        if r.kind == "low_clearance":
+            return _t(
+                L,
+                f"Your truck is {num(t.height_m, L)} metres tall and the {rd} underpass is {num(r.value, L)} metres, so I'm avoiding it.",
+                f"आपका ट्रक {num(t.height_m, L)} मीटर ऊँचा है और {rd} पर पुल {num(r.value, L)} मीटर का है, इसलिए वो रास्ता छोड़ रहे हैं।",
+                f"உங்கள் லாரி {num(t.height_m, L)} மீட்டர் உயரம், {rd} பாலம் {num(r.value, L)} மீட்டர் தான், அதனால் அந்த வழியை தவிர்க்கிறேன்.",
+            )
+        if r.kind == "weight_limit":
+            return _t(
+                L,
+                f"Your truck weighs {num(t.gvw_t, L)} tonnes and the {rd} limit is {num(r.value, L)}, so I'm avoiding it.",
+                f"आपका ट्रक {num(t.gvw_t, L)} टन का है और {rd} पर सीमा {num(r.value, L)} टन है, इसलिए वो रास्ता छोड़ रहे हैं।",
+                f"உங்கள் லாரி {num(t.gvw_t, L)} டன், {rd} வரம்பு {num(r.value, L)} டன், அதனால் அந்த வழியை தவிர்க்கிறேன்.",
+            )
+        return _t(
+            L,
+            f"{label(r.kind, L).capitalize()} on {rd}, so I'm avoiding it.",
+            f"{rd} पर {label(r.kind, L)} है, इसलिए वो रास्ता छोड़ रहे हैं।",
+            f"{rd} இல் {label(r.kind, L)}, அதனால் அந்த வழியை தவிர்க்கிறேன்.",
+        )
+
+    def _ahead(self) -> Reply:
+        L = self.lang
+        t = TRUCKS[self.truck_id]
+        items = self.store.restrictions_on_route(self.truck_id)[:2]
+        lt = self.store.trucks[self.truck_id]
+        if lt.status == "idle":
+            items = items[:2]
+        if not items:
+            return Reply(
+                _t(L, "Nothing reported ahead. Road looks clear.", "आगे कुछ रिपोर्ट नहीं है। रास्ता साफ़ है।", "முன்னால் எதுவும் இல்லை. வழி தெளிவாக உள்ளது."),
+                L, [], "ahead",
+            )
+        parts = []
+        for r, d in items:
+            lbl = label(r.kind, L)
+            val = ""
+            if r.value is not None:
+                unit = _t(L, "metres" if r.kind == "low_clearance" else "tonnes", "मीटर" if r.kind == "low_clearance" else "टन", "மீட்டர்" if r.kind == "low_clearance" else "டன்")
+                val = f" {num(r.value, L)} {unit}"
+            ok = ""
+            if r.kind in ("low_clearance", "weight_limit"):
+                ok = _t(L, ", you fit" if not r.blocks(t) else ", you don't fit", ", आप निकल जाएँगे" if not r.blocks(t) else ", आप नहीं निकलेंगे",
+                        ", நீங்கள் போகலாம்" if not r.blocks(t) else ", நீங்கள் போக முடியாது")
+            dist = num(round(d, 1) if d < 10 else round(d), L)
+            parts.append(_t(L, f"{lbl}{val} in {dist} km{ok}", f"{dist} किलोमीटर पर {lbl}{val}{ok}", f"{dist} கிலோமீட்டரில் {lbl}{val}{ok}"))
+        first, *rest = parts
+        text = _t(L, f"Next, {first}.", f"आगे, {first}।", f"அடுத்து, {first}.")
+        if rest:
+            text += _t(L, f" Then {rest[0]}.", f" फिर {rest[0]}।", f" பிறகு {rest[0]}.")
+        r0 = items[0][0]
+        return Reply(text, L, [FocusMap(lat=r0.lat, lng=r0.lng, zoom=13)], "ahead")
+
+    def _how_far(self) -> Reply:
+        L = self.lang
+        lt = self.store.trucks[self.truck_id]
+        if lt.route is None:
+            return self._start_trip()
+        remaining = max(0.0, lt.route.km - lt.km)
+        mins = round(lt.route.hours * 60 * (remaining / lt.route.km)) if lt.route.km else 0
+        dest = place("MAN", L) if L != "en" else "Manesar"
+        return Reply(
+            _t(
+                L,
+                f"{num(round(remaining), L)} km to {dest}, about {mins} minutes.",
+                f"{dest} {num(round(remaining), L)} किलोमीटर, लगभग {num(mins, L)} मिनट।",
+                f"{dest} {num(round(remaining), L)} கிலோமீட்டர், சுமார் {num(mins, L)} நிமிடம்.",
+            ),
+            L, [], "how_far",
+        )
+
+    def _reroute(self, asked: bool, alert_restriction: Restriction | None = None) -> Reply:
+        L = self.lang
+        before = self.store.trucks[self.truck_id].route
+        summary = self.store.reroute(self.truck_id)
+        if not summary["ok"]:
+            return Reply(
+                _t(L, "No legal route from here. Please stop safely and call the fleet desk.",
+                   "यहाँ से कोई सही रास्ता नहीं है। गाड़ी सुरक्षित रोकिए और फ़्लीट डेस्क को फ़ोन कीजिए।",
+                   "இங்கிருந்து சரியான வழி இல்லை. பாதுகாப்பாக நிறுத்தி ஃப்ளீட் டெஸ்க்கை அழையுங்கள்."),
+                L, [ShowWarning(level="danger", title="No legal route", body="Stop safely and call the fleet desk.")], "reroute_none",
+            )
+        after = self.store.trucks[self.truck_id].route
+        if asked and not summary["blockers"] and before and after and before.roads == after.roads:
+            return Reply(
+                _t(L, "This is already the fastest legal route for your truck.", "आपके ट्रक के लिए यही सबसे तेज़ सही रास्ता है।", "உங்கள் லாரிக்கு இதுதான் வேகமான சரியான வழி."),
+                L, [a for a in [self._route_action()] if a], "reroute_same",
+            )
+        via = self._main_roads(summary["new_roads"], L)
+        extra = max(0, summary.get("added_minutes", 0))
+        lead = ""
+        if alert_restriction is not None:
+            lead = self._alert_lead(alert_restriction, L) + " "
+        text = lead + _t(
+            L,
+            f"Rerouting via {via}" + (f", {extra} minutes extra." if extra else "."),
+            f"{via} से नया रास्ता ले रहे हैं" + (f", {num(extra, L)} मिनट ज़्यादा लगेंगे।" if extra else "।"),
+            f"{via} வழியாக புது வழி" + (f", {num(extra, L)} நிமிடம் கூடுதல்." if extra else "."),
+        )
+        actions: list[Action] = [a for a in [self._route_action(rerouted=True, avoided=summary["blockers"])] if a]
+        actions.append(TripState(status=self.store.trucks[self.truck_id].status))
+        return Reply(text, L, actions, "reroute")
+
+    def _alert_lead(self, r: Restriction, L: str) -> str:
+        t = TRUCKS[self.truck_id]
+        who = _t(L, "A driver reported", "एक ड्राइवर ने बताया है,", "ஒரு டிரைவர் தெரிவித்தார்,") if r.source == "driver" else _t(L, "Restriction ahead:", "आगे पाबंदी है:", "முன்னால் கட்டுப்பாடு:")
+        rd = road(geo.EDGES[r.edge_id].road, L) if r.edge_id else ""
+        if r.kind == "low_clearance":
+            return _t(
+                L,
+                f"{who} a {num(r.value, L)} metre low bridge on {rd}. Your truck is {num(t.height_m, L)} metres.",
+                f"{who} {rd} पर {num(r.value, L)} मीटर का नीचा पुल। आपका ट्रक {num(t.height_m, L)} मीटर है।",
+                f"{who} {rd} இல் {num(r.value, L)} மீட்டர் தாழ்வான பாலம். உங்கள் லாரி {num(t.height_m, L)} மீட்டர்.",
+            )
+        if r.kind == "weight_limit":
+            return _t(
+                L,
+                f"{who} a {num(r.value, L)} tonne limit on {rd}. Your truck is {num(t.gvw_t, L)} tonnes.",
+                f"{who} {rd} पर {num(r.value, L)} टन की सीमा। आपका ट्रक {num(t.gvw_t, L)} टन है।",
+                f"{who} {rd} இல் {num(r.value, L)} டன் வரம்பு. உங்கள் லாரி {num(t.gvw_t, L)} டன்.",
+            )
+        return _t(L, f"{who} {label(r.kind, L)} on {rd}.", f"{who} {rd} पर {label(r.kind, L)}।", f"{who} {rd} இல் {label(r.kind, L)}.")
+
+    # ─── hazard reports ───────────────────────────────────────────────
+
+    @staticmethod
+    def _hazard_kind(text: str) -> str | None:
+        for kind, words in HAZARD_WORDS:
+            if _has(text, words):
+                return kind
+        return None
+
+    def _start_report(self, kind: str, text: str) -> Reply:
+        lt = self.store.trucks[self.truck_id]
+        lat, lng = lt.position()
+        value = parse_number(text) if kind in ("low_clearance", "weight_limit") else None
+        # A height over 10 m or a weight under 1 t is a mishearing, not a limit.
+        if kind == "low_clearance" and value is not None and not (1.5 <= value <= 10):
+            value = None
+        if kind == "weight_limit" and value is not None and not (1 <= value <= 80):
+            value = None
+        self.pending = {"kind": kind, "value": value, "lat": lat, "lng": lng, "ref": uuid.uuid4().hex}
+        if value is None and kind in ("low_clearance", "weight_limit"):
+            L = self.lang
+            q = (
+                _t(L, "How high is it, in metres?", "कितनी ऊँचाई है, मीटर में?", "எவ்வளவு உயரம், மீட்டரில்?")
+                if kind == "low_clearance"
+                else _t(L, "What is the limit, in tonnes?", "कितने टन की सीमा है?", "எத்தனை டன் வரம்பு?")
+            )
+            return Reply(q, L, [FocusMap(lat=lat, lng=lng, zoom=14)], "report_ask_value")
+        return self._confirm_pending()
+
+    def _pending_label(self, L: str) -> str:
+        p = self.pending or {}
+        lbl = label(p["kind"], L)
+        if p.get("value") is not None:
+            unit = (
+                _t(L, "metres", "मीटर", "மீட்டர்") if p["kind"] == "low_clearance" else _t(L, "tonnes", "टन", "டன்")
+            )
+            lbl = f"{lbl}, {num(p['value'], L)} {unit}"
+        return lbl
+
+    def _confirm_pending(self) -> Reply:
+        L = self.lang
+        p = self.pending
+        assert p is not None
+        near = nearest_place(p["lat"], p["lng"])
+        where = place(near, L) if L != "en" else NODES[near].name
+        text = _t(
+            L,
+            f"{self._pending_label(L).capitalize()}, near {where}. Save it for all drivers?",
+            f"{self._pending_label(L)}, {where} के पास। सभी ड्राइवरों के लिए सेव करूँ?",
+            f"{self._pending_label(L)}, {where} அருகில். எல்லா டிரைவர்களுக்கும் சேமிக்கட்டுமா?",
+        )
+        return Reply(
+            text,
+            L,
+            [
+                ConfirmReport(kind=p["kind"], value=p["value"], label=self._pending_label("en"), lat=p["lat"], lng=p["lng"]),
+                FocusMap(lat=p["lat"], lng=p["lng"], zoom=14),
+            ],
+            "report_confirm",
+        )
+
+    def _save_pending(self) -> Reply:
+        L = self.lang
+        p = self.pending
+        assert p is not None
+        note = f"Reported by voice: {self._pending_label('en')}"
+        r, _created = self.store.add_restriction(p["kind"], p["value"], p["lat"], p["lng"], note, self.truck_id, p["ref"])
+        self.pending = None
+        affected = [
+            tid for tid in TRUCKS
+            if tid != self.truck_id and r.blocks(TRUCKS[tid])
+            and any(x.id == r.id for x, _ in self.store.restrictions_on_route(tid))
+        ]
+        tail = ""
+        if affected:
+            n = len(affected)
+            tail = _t(
+                L,
+                f" {n} truck{'s' if n > 1 else ''} behind you will be rerouted.",
+                f" पीछे के {num(n, L)} ट्रक का रास्ता बदला जाएगा।",
+                f" பின்னால் வரும் {num(n, L)} லாரிக்கு வழி மாற்றப்படும்.",
+            )
+        text = _t(L, "Saved. Every driver can see it now. Thank you.", "सेव हो गया। अब सभी ड्राइवर इसे देख सकते हैं। धन्यवाद।", "சேமித்தேன். இப்போது எல்லா டிரைவர்களும் பார்க்கலாம். நன்றி.") + tail
+        return Reply(
+            text,
+            L,
+            [
+                ClearCard(),
+                AddHazardPin(id=r.id, kind=r.kind, value=r.value, lat=r.lat, lng=r.lng, note=r.note, reported_by=r.reported_by),
+            ],
+            "report_saved",
+        )
+
+    # ─── sensor events (simulated) ────────────────────────────────────
+
+    def _sensor(self, event: str) -> Reply:
+        L = self.lang
+        parts = event.split()
+        kind = parts[0] if parts else ""
+        if kind == "lane_drift":
+            side = parts[1] if len(parts) > 1 and parts[1] in ("left", "right") else "left"
+            self.store.lane_warning(self.truck_id, side)
+            side_l = {"left": _t(L, "left", "बाईं", "இடது"), "right": _t(L, "right", "दाईं", "வலது")}[side]
+            text = _t(
+                L,
+                f"Careful, drifting {side_l}. Stay in your lane.",
+                f"ध्यान दीजिए, गाड़ी {side_l} ओर जा रही है। लेन में रहिए।",
+                f"கவனம், வண்டி {side_l} பக்கம் விலகுகிறது. லேனில் இருங்கள்.",
+            )
+            self.last_warning = text
+            return Reply(text, L, [ShowWarning(level="danger", title=f"Lane drift {side}", body="Simulated lane-departure signal")], "lane_drift")
+        if kind == "alert" and len(parts) > 1:
+            lt = self.store.trucks[self.truck_id]
+            alert = next((a for a in lt.alerts if str(a.seq) == parts[1]), None)
+            if alert is None:
+                return Reply("", L, [], "noop")
+            r = self.store.restrictions.get(alert.restriction_id) if alert.restriction_id else None
+            if alert.type in ("blocked", "held") and r is not None:
+                reply = self._reroute(asked=False, alert_restriction=r)
+                self.last_warning = reply.text
+                reply.actions.insert(0, ShowWarning(level="danger", title=label(r.kind, "en").title() + " ahead", body=self._why_blocked(r, "en"), restriction_id=r.id))
+                return reply
+            if alert.type == "approach" and r is not None:
+                d = next((d for x, d in self.store.restrictions_on_route(self.truck_id) if x.id == r.id), None)
+                dist = num(round(d, 1), L) if d is not None else ""
+                text = _t(
+                    L,
+                    f"Heads up, {label(r.kind, L)} in {dist} km.",
+                    f"ध्यान दीजिए, {dist} किलोमीटर पर {label(r.kind, L)} है।",
+                    f"கவனம், {dist} கிலோமீட்டரில் {label(r.kind, L)}.",
+                )
+                return Reply(text, L, [ShowWarning(level="info", title=label(r.kind, "en").title(), body=r.note, restriction_id=r.id)], "approach")
+            if alert.type == "arrived":
+                return Reply(
+                    _t(L, "We've reached Manesar. Trip complete. Drive safe.", "मानेसर पहुँच गए। सफ़र पूरा हुआ।", "மானேசர் வந்துவிட்டோம். பயணம் முடிந்தது."),
+                    L, [TripState(status="arrived")], "arrived",
+                )
+        return Reply("", L, [], "noop")
+
+    # ─── fleet manager ────────────────────────────────────────────────
+
+    def _which_truck(self, text: str) -> str | None:
+        t = text.lower()
+        for tid, names in DRIVER_NAMES.items():
+            if _has(text, names):
+                return tid
+        for tid, truck in TRUCKS.items():
+            digits = re.sub(r"\D", "", truck.plate)[-4:]
+            if digits and digits in re.sub(r"\s", "", t):
+                return tid
+        m = re.search(r"(?:truck|ट्रक|லாரி|t)\s*-?\s*([123])\b", t)
+        if m:
+            return f"T{m.group(1)}"
+        return None
+
+    def _manager(self, text: str) -> Reply:
+        L = self.lang
+        stats = self.store.fleet_stats()
+        tid = self._which_truck(text)
+        if tid and not _has(text, W["all"]):
+            return self._truck_detail(tid, stats)
+        if _has(text, W["all"]):
+            return Reply(
+                _t(L, "Showing all trucks.", "सभी ट्रक दिखा रहे हैं।", "எல்லா லாரிகளையும் காட்டுகிறேன்."),
+                L, [FleetFilter(truck_ids=list(TRUCKS), metric="km", title="All trucks")], "all",
+            )
+        if _has(text, W["warnings"]):
+            return self._warnings(stats)
+        if _has(text, W["reports"]):
+            return self._reports()
+        if _has(text, W["fuel"]):
+            return self._fuel(stats)
+        if _has(text, W["where"]):
+            return self._where()
+        if _has(text, W["distance"]):
+            return self._distance(stats)
+        if _has(text, W["summary"]) or _has(text, W["help"]):
+            return self._summary(stats)
+        return Reply(
+            _t(L, "You can ask for a summary, warnings, fuel, distance, or a driver by name.",
+               "आप सारांश, चेतावनी, डीज़ल, दूरी, या किसी ड्राइवर का नाम लेकर पूछ सकते हैं।",
+               "சுருக்கம், எச்சரிக்கைகள், டீசல், தூரம், அல்லது டிரைவர் பெயர் சொல்லி கேளுங்கள்."),
+            L, intent="fallback",
+        )
+
+    def _summary(self, s: dict) -> Reply:
+        L = self.lang
+        t = s["total"]
+        km = round(t["km"] / 10) * 10
+        inr = round(t["fuel_inr"] / 1000)
+        text = _t(
+            L,
+            f"Last 7 days: {t['trips']} trips, about {km} km, roughly {round(t['fuel_l'])} litres of diesel, about {inr} thousand rupees. {t['warnings']} warnings and {t['reports']} hazard reports.",
+            f"पिछले सात दिन: {num(t['trips'], L)} ट्रिप, लगभग {num(km, L)} किलोमीटर, करीब {num(round(t['fuel_l']), L)} लीटर डीज़ल, लगभग {num(inr, L)} हज़ार रुपये। {num(t['warnings'], L)} चेतावनी और {num(t['reports'], L)} ख़तरे की रिपोर्ट।",
+            f"கடந்த ஏழு நாட்கள்: {num(t['trips'], L)} பயணங்கள், சுமார் {num(km, L)} கிலோமீட்டர், {num(round(t['fuel_l']), L)} லிட்டர் டீசல், சுமார் {num(inr, L)} ஆயிரம் ரூபாய். {num(t['warnings'], L)} எச்சரிக்கைகள், {num(t['reports'], L)} ஆபத்து புகார்கள்.",
+        )
+        return Reply(text, L, [FleetFilter(truck_ids=list(TRUCKS), metric="km", title="Last 7 days")], "summary")
+
+    def _warnings(self, s: dict) -> Reply:
+        L = self.lang
+        rows = sorted(s["trucks"].values(), key=lambda p: -p["warnings"])
+        flagged = [p for p in rows if p["warnings"] > 0]
+        if not flagged:
+            return Reply(_t(L, "No warnings this week.", "इस हफ़्ते कोई चेतावनी नहीं।", "இந்த வாரம் எச்சரிக்கை இல்லை."), L, [], "warnings")
+        top = flagged[0]
+        name = top["driver"].split()[0]
+        if L == "hi":
+            name = self._hi_name(name)
+        elif L == "ta":
+            name = self._ta_name(name)
+        lane = top["warnings_by_kind"].get("lane_drift", 0)
+        text = _t(
+            L,
+            f"{len(flagged)} trucks had warnings. Most: {name}, {top['warnings']}, {lane} of them lane drift.",
+            f"{num(len(flagged), L)} ट्रकों को चेतावनी मिली। सबसे ज़्यादा {name} को, {num(top['warnings'], L)}, जिनमें {num(lane, L)} लेन से हटने की।",
+            f"{num(len(flagged), L)} லாரிகளுக்கு எச்சரிக்கை. அதிகம் {name}, {num(top['warnings'], L)}, அதில் {num(lane, L)} லேன் விலகல்.",
+        )
+        return Reply(text, L, [FleetFilter(truck_ids=[p["id"] for p in flagged], metric="warnings", title="Trucks with warnings")], "warnings")
+
+    def _fuel(self, s: dict) -> Reply:
+        L = self.lang
+        t = s["total"]
+        rows = sorted(s["trucks"].values(), key=lambda p: -p["fuel_l"])
+        top = rows[0]
+        name = top["driver"].split()[0]
+        if L == "hi":
+            name = self._hi_name(name)
+        elif L == "ta":
+            name = self._ta_name(name)
+        inr = round(t["fuel_inr"] / 1000)
+        text = _t(
+            L,
+            f"Estimated diesel: {round(t['fuel_l'])} litres, about {inr} thousand rupees. {name}'s truck used the most, {round(top['fuel_l'])} litres.",
+            f"अनुमानित डीज़ल: {num(round(t['fuel_l']), L)} लीटर, लगभग {num(inr, L)} हज़ार रुपये। सबसे ज़्यादा {name} के ट्रक ने, {num(round(top['fuel_l']), L)} लीटर।",
+            f"மதிப்பீட்டு டீசல்: {num(round(t['fuel_l']), L)} லிட்டர், சுமார் {num(inr, L)} ஆயிரம் ரூபாய். அதிகம் {name} லாரி, {num(round(top['fuel_l']), L)} லிட்டர்.",
+        )
+        return Reply(text, L, [FleetFilter(truck_ids=list(TRUCKS), metric="fuel", title="Estimated diesel")], "fuel")
+
+    def _distance(self, s: dict) -> Reply:
+        L = self.lang
+        rows = sorted(s["trucks"].values(), key=lambda p: -p["km"])
+        parts = []
+        for p in rows:
+            name = p["driver"].split()[0]
+            if L == "hi":
+                name = self._hi_name(name)
+            elif L == "ta":
+                name = self._ta_name(name)
+            parts.append(f"{name} {num(round(p['km']), L)}")
+        text = _t(L, "Kilometres this week: " + ", ".join(parts) + ".", "इस हफ़्ते किलोमीटर: " + ", ".join(parts) + "।", "இந்த வார கிலோமீட்டர்: " + ", ".join(parts) + ".")
+        return Reply(text, L, [FleetFilter(truck_ids=list(TRUCKS), metric="km", title="Distance this week")], "distance")
+
+    def _reports(self) -> Reply:
+        L = self.lang
+        mine = [r for r in self.store.list_restrictions() if r.source == "driver"]
+        if not mine:
+            return Reply(_t(L, "No driver reports yet.", "अभी तक ड्राइवरों की कोई रिपोर्ट नहीं।", "இதுவரை டிரைவர் புகார் இல்லை."), L, [], "reports")
+        r = max(mine, key=lambda x: x.created_at)
+        who = TRUCKS[r.reported_by].driver.split()[0] if r.reported_by in TRUCKS else "a driver"
+        if L == "hi":
+            who = self._hi_name(who)
+        elif L == "ta":
+            who = self._ta_name(who)
+        rd = road(geo.EDGES[r.edge_id].road, L) if r.edge_id else ""
+        val = f" {num(r.value, L)}" if r.value is not None else ""
+        text = _t(
+            L,
+            f"{len(mine)} driver report{'s' if len(mine) > 1 else ''}. Latest: {who} reported {label(r.kind, L)}{val} on {rd}.",
+            f"ड्राइवरों की {num(len(mine), L)} रिपोर्ट। ताज़ा: {who} ने {rd} पर {label(r.kind, L)}{val} बताया।",
+            f"{num(len(mine), L)} டிரைவர் புகார்கள். சமீபத்தியது: {who}, {rd} இல் {label(r.kind, L)}{val}.",
+        )
+        return Reply(text, L, [FocusMap(lat=r.lat, lng=r.lng, zoom=12)], "reports")
+
+    def _where(self) -> Reply:
+        L = self.lang
+        parts = []
+        for tid, lt in self.store.trucks.items():
+            lat, lng = lt.position()
+            near = nearest_place(lat, lng)
+            name = TRUCKS[tid].driver.split()[0]
+            if L == "hi":
+                name = self._hi_name(name)
+            elif L == "ta":
+                name = self._ta_name(name)
+            where = place(near, L) if L != "en" else NODES[near].name
+            st = {
+                "idle": _t(L, "not started", "अभी शुरू नहीं", "தொடங்கவில்லை"),
+                "arrived": _t(L, "arrived", "पहुँच गया", "வந்துவிட்டது"),
+                "held": _t(L, "stopped", "रुका हुआ", "நிற்கிறது"),
+                "paused": _t(L, "paused", "रुका हुआ", "நிற்கிறது"),
+                "driving": _t(L, "driving", "चल रहा है", "ஓடுகிறது"),
+            }[lt.status]
+            parts.append(_t(L, f"{name} near {where}, {st}", f"{name} {where} के पास, {st}", f"{name} {where} அருகில், {st}"))
+        sep = _t(L, ". ", "। ", ". ")
+        end = _t(L, ".", "।", ".")
+        return Reply(sep.join(parts) + end, L, [FleetFilter(truck_ids=list(TRUCKS), metric="live", title="Live positions")], "where")
+
+    def _truck_detail(self, tid: str, s: dict) -> Reply:
+        L = self.lang
+        p = s["trucks"][tid]
+        lt = self.store.trucks[tid]
+        lat, lng = lt.position()
+        name = p["driver"].split()[0]
+        if L == "hi":
+            name = self._hi_name(name)
+        elif L == "ta":
+            name = self._ta_name(name)
+        text = _t(
+            L,
+            f"{name}: {p['trips']} trips, {round(p['km'])} km this week, {p['warnings']} warnings, about {round(p['fuel_l'])} litres of diesel.",
+            f"{name}: इस हफ़्ते {num(p['trips'], L)} ट्रिप, {num(round(p['km']), L)} किलोमीटर, {num(p['warnings'], L)} चेतावनी, लगभग {num(round(p['fuel_l']), L)} लीटर डीज़ल।",
+            f"{name}: இந்த வாரம் {num(p['trips'], L)} பயணங்கள், {num(round(p['km']), L)} கிலோமீட்டர், {num(p['warnings'], L)} எச்சரிக்கைகள், சுமார் {num(round(p['fuel_l']), L)} லிட்டர் டீசல்.",
+        )
+        return Reply(text, L, [FleetFocus(truck_id=tid), FocusMap(lat=lat, lng=lng, zoom=11)], "truck")

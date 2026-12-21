@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: highway-saathi
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: VOQALIZE_AGENT_ID
+        sync: false
+      - key: VOQALIZE_SECRET_KEY
+        sync: false
+      - key: VOQALIZE_CORTEX_URL
+        sync: false
+      - key: VOQALIZE_AGENT_SECRET
+        sync: false
