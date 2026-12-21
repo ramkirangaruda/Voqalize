@@ -43,7 +43,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
@@ -295,7 +295,7 @@ async def brain_socket(websocket: WebSocket, session_id: str = Query(...)) -> No
 
 @app.get("/healthz")
 async def healthz() -> dict:
-    return {"ok": True, "id": uuid.uuid4().hex[:4]}
+    return {"ok": True, "version": VERSION, "id": uuid.uuid4().hex[:4]}
 
 
 @app.get("/favicon.ico")
