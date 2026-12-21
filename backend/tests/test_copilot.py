@@ -129,3 +129,27 @@ def test_fallback_gets_more_helpful_and_resets():
     assert a != b and "start the trip" in b
     c.handle("how far")
     assert c.misses == 0
+
+
+def test_screenshot_phrases_and_close_variants():
+    s = Store()
+    for lang, truck in (("hi", "T2"), ("ta", "T3")):
+        c = CoPilot(s, "driver", truck, lang)
+        for t in ["नमस्ते", "नमस्कार", "नमस्ते जी", "प्रणाम"]:
+            assert c.handle(t).intent == "greet", t
+        for t in [
+            "आपको समझ आ रहा है कि नहीं",
+            "आप समझ रहे हैं",
+            "आप समझ रहे हो",
+            "सुन रहे हो",
+            "सुन रहे हैं आप",
+            "आप मुझे सुन सकते हैं",
+            "क्या आपको समझ में आ रहा है",
+            "आवाज़ आ रही है",
+        ]:
+            assert c.handle(t).intent == "hear", t
+    t = CoPilot(s, "driver", "T3", "ta")
+    assert t.handle("புரியுதா").intent == "hear"
+    e = CoPilot(s, "driver", "T2", "en")
+    assert e.handle("do you understand me").intent == "hear"
+    assert e.handle("samajh aa raha hai").intent == "hear"
