@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import hashlib
 import json
 import os
 import time
@@ -161,11 +162,14 @@ async def graph() -> dict:
 
 
 @app.get("/api/state")
-async def state(truck: str | None = None, after: int = 0) -> dict:
+async def state(truck: str | None = None, after: int = 0, rv: str | None = None) -> dict:
     snap = store.snapshot()
+    # The pins rarely change: a page that echoes back the version it holds gets them only when they differ.
+    version = hashlib.md5(json.dumps(snap["restrictions"], sort_keys=True, default=str).encode()).hexdigest()[:12]
     out = {
         "trucks": snap["trucks"],
-        "restrictions": snap["restrictions"],
+        "restrictions": None if rv == version else snap["restrictions"],
+        "rv": version,
         "sim_factor": snap["sim_factor"],
         "dataset": snap["dataset"],
         "osm_pins": snap["osm_pins"],
