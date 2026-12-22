@@ -1,0 +1,84 @@
+name: Build road data
+
+# Downloads the real roads from OpenStreetMap (tools/fetch_osm.py) and publishes the result,
+# roads.json.gz, as an asset of the GitHub release "road-data". The hosted server downloads
+# it while it builds (tools/get_roads.py), so the big file never has to be committed.
+#
+# Run it from the Actions tab ("Run workflow") the first time and whenever the regions in
+# tools/fetch_osm.py change. It also refreshes itself on the 1st of every month.
+# Free for public repositories. Overpass tiles are cached between runs, so a re-run only
+# downloads what changed.
+on:
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: "Regions to download (comma list: ncr, blr)"
+        default: "ncr,blr"
+        required: true
+      fresh:
+        description: "Ignore cached Overpass tiles and download everything again"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 2 1 * *"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: road-data
+  cancel-in-progress: false
+
+jobs:
+  roads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      REGIONS: ${{ inputs.regions || 'ncr,blr' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore cached Overpass tiles
+        if: ${{ !inputs.fresh }}
+        uses: actions/cache/restore@v4
+        with:
+          path: tools/.osm_cache
+          key: osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-${{ github.run_id }}
+          restore-keys: |
+            osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-
+
+      - name: Download roads from OpenStreetMap
+        # The road graph code is pure Python: no packages needed.
+        run: python tools/fetch_osm.py --regions "$REGIONS"
+
+      - name: Save Overpass tiles for next time
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: tools/.osm_cache
+          key: osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-${{ github.run_id }}
+
+      - name: Check the file loads
+        run: |
+          python - <<'EOF'
+          import gzip, json, os
+          p = "backend/data/roads.json.gz"
+          g = json.load(gzip.open(p, "rt", encoding="utf-8"))
+          meta = g.get("meta", {})
+          print(f"{os.path.getsize(p) / 1e6:.1f} MB, {len(g['nodes'])} nodes, {len(g['edges'])} edges, regions {meta.get('regions')}")
+          assert len(g["edges"]) > 1000, "suspiciously few roads"
+          EOF
+
+      - name: Publish as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view road-data >/dev/null 2>&1; then
+            gh release create road-data --title "Road data (OpenStreetMap)" --latest=false \
+              --notes "roads.json.gz for the hosted server, built by the 'Build road data' workflow. Road data (c) OpenStreetMap contributors, ODbL."
+          fi
+          gh release upload road-data backend/data/roads.json.gz --clobber
+          echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/download/road-data/roads.json.gz" >> "$GITHUB_STEP_SUMMARY"

@@ -37,7 +37,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from voqalize.sdk import SessionRejected, run_session, serve
 
-from . import geo, places
+from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
 from . import llm
@@ -91,6 +91,8 @@ async def lifespan(_app: FastAPI):
     tasks = [asyncio.create_task(_sim_loop())]
     if os.environ.get("VOQALIZE_CORTEX_URL") and os.environ.get("VOQALIZE_AGENT_SECRET"):
         tasks.append(asyncio.create_task(_cortex()))
+    if ping_url := keepawake.target():
+        tasks.append(asyncio.create_task(keepawake.run(ping_url)))
     yield
     store.flush()  # GPS history still in the buffer
     for t in tasks:

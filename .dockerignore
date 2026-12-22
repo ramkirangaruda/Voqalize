@@ -1,4 +1,15 @@
 .venv
 **/__pycache__
-frontend/build/node_modules
+**/*.pyc
+.pytest_cache
 .git
+.github
+.env
+*.db
+node_modules
+frontend/build/node_modules
+android-app
+docs
+tools/.osm_cache
+backend/tests
+backend/data/places_cache.json
