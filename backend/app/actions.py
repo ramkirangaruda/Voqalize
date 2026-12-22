@@ -19,6 +19,7 @@ class ShowRoute(Action, name="show_route"):
     minutes: int
     rerouted: bool = False
     avoided: list[str] = []
+    destination: str = ""
 
 
 class FocusMap(Action, name="focus_map"):

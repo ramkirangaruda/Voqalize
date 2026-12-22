@@ -5,3 +5,8 @@ __pycache__/
 .env
 *.db
 node_modules/
+tools/.osm_cache/
+backend/data/places_cache.json
+backend/tests/.places_cache.json
+android-app/node_modules/
+android-app/www/

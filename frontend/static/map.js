@@ -1,13 +1,15 @@
 // Shared map helpers (Leaflet on CARTO dark tiles, OpenStreetMap data).
 /* global L */
 
-export const TRUCK_COLORS = { T1: "#338ced", T2: "#e76624", T3: "#00a888" };
+export const TRUCK_COLORS = { T1: "#338ced", T2: "#e76624", T3: "#00a888", T4: "#b45fd3" };
 
 export const HAZARD_ICON = {
   low_clearance: "🌉",
   weight_limit: "⚖️",
   road_closed: "⛔",
   no_entry: "🚫",
+  axle_limit: "⚖️",
+  timed_ban: "🕙",
   police_check: "👮",
   accident: "💥",
   pothole: "🕳️",
@@ -20,6 +22,8 @@ export const HAZARD_LABEL = {
   weight_limit: "Weight limit",
   road_closed: "Road closed",
   no_entry: "No entry for trucks",
+  axle_limit: "Axle load limit",
+  timed_ban: "Truck ban at set hours",
   police_check: "Police check",
   accident: "Accident",
   pothole: "Potholes",
@@ -41,6 +45,8 @@ export function makeMap(el) {
 
 export async function drawNetwork(map, fit = null) {
   const g = await (await fetch("/api/graph")).json();
+  // Real road data is far too big to draw whole. The page shows the route and the pins instead.
+  if (!g.edges.length) return g;
   const layer = L.layerGroup().addTo(map);
   for (const e of g.edges) {
     L.polyline(e.points, { color: "#9aa3b2", weight: 4, opacity: 0.7 }).bindTooltip(`${e.road} · ${e.km} km`, { sticky: true }).addTo(layer);
@@ -60,6 +66,8 @@ const SHORT = {
   weight_limit: "Weight limit",
   road_closed: "Closed",
   no_entry: "No entry",
+  axle_limit: "Axle limit",
+  timed_ban: "Hours ban",
   police_check: "Police",
   accident: "Accident",
   pothole: "Potholes",
@@ -68,13 +76,13 @@ const SHORT = {
 };
 
 export function hazardTitle(r) {
-  const v = r.value != null ? ` ${r.value}${r.kind === "low_clearance" ? " m" : " t"}` : "";
+  const v = r.value != null ? ` ${r.value}${r.kind === "low_clearance" ? " m" : " t"}` : r.window ? ` ${r.window}` : "";
   return `${SHORT[r.kind] || r.kind}${v}`;
 }
 
 /** A pin with a short label under it, so a hazard reads at a glance: icon, name, limit. */
 export function hazardMarker(r, blocksMe, fresh = false) {
-  const cls = ["hz", blocksMe ? "block" : "info", r.source === "driver" ? "driver" : "", fresh ? "new" : ""].join(" ");
+  const cls = ["hz", blocksMe ? "block" : "info", r.source === "driver" ? "driver" : "", r.source === "osm" ? "osm" : "", fresh ? "new" : ""].join(" ");
   const conf = r.source === "driver" && r.confirms > 1 ? ` · ×${r.confirms}` : "";
   const icon = L.divIcon({
     className: "",
@@ -85,10 +93,12 @@ export function hazardMarker(r, blocksMe, fresh = false) {
   const who =
     r.source === "driver"
       ? `Reported by a driver${r.confirms > 1 ? `, confirmed by ${r.confirms}` : ""}`
-      : "Preloaded sample, not verified";
+      : r.source === "osm"
+        ? `From OpenStreetMap (volunteer-mapped, may be out of date)${r.confirms > 1 ? `, confirmed by ${r.confirms - 1} drivers` : ""}${r.disputes ? `, ${r.disputes} say it is gone` : ""}`
+        : "Preloaded sample, not verified";
   const quote = r.text ? `<div class="muted small" style="margin-top:4px">“${escapeHtml(r.text.slice(0, 120))}”</div>` : "";
   const votes =
-    r.source === "driver"
+    r.source === "driver" || r.source === "osm"
       ? `<div class="btnrow" style="margin-top:8px"><button class="btn vote-btn" data-id="${r.id}" data-still="1">Still there</button><button class="btn vote-btn" data-id="${r.id}" data-still="0">Gone</button></div>`
       : "";
   return L.marker([r.lat, r.lng], { icon, zIndexOffset: 500 }).bindPopup(
@@ -151,4 +161,24 @@ export function chime(level = "danger") {
   } catch {
     /* audio not allowed yet */
   }
+}
+
+/** Would this restriction stop the given truck? Mirrors the server's Restriction.blocks. */
+export function blocksTruck(r, t) {
+  if (!t) return false;
+  if (r.kind === "low_clearance" && r.value != null) return r.value < t.height_m + 0.1;
+  if (r.kind === "weight_limit" && r.value != null) return r.value < t.gvw_t;
+  if (r.kind === "axle_limit" && r.value != null) return r.value < (t.axle_t ?? 8);
+  if (r.kind === "timed_ban") return inWindow(r.window);
+  return r.kind === "road_closed" || r.kind === "no_entry";
+}
+
+function inWindow(win) {
+  const m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(win || "");
+  if (!m) return false;
+  const now = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
+  const cur = now.getHours() * 60 + now.getMinutes();
+  const a = +m[1] * 60 + +m[2];
+  const b = +m[3] * 60 + +m[4];
+  return a <= b ? cur >= a && cur < b : cur >= a || cur < b;
 }

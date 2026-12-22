@@ -1,12 +1,23 @@
-import { Agent } from "./agent.js?v=3";
-import { chime, drawNetwork, escapeHtml, hazardMarker, hazardTitle, HAZARD_ICON, makeMap, truckMarker } from "./map.js?v=3";
+import { Agent } from "./agent.js?v=5";
+import { AlertDelivery, openAlertStream } from "./alerts.js?v=5";
+import { blocksTruck, chime, drawNetwork, escapeHtml, hazardMarker, hazardTitle, HAZARD_ICON, makeMap, truckMarker } from "./map.js?v=5";
 
 const qs = new URLSearchParams(location.search);
-const truckId = ["T1", "T2", "T3"].includes(qs.get("truck")) ? qs.get("truck") : "T2";
-const DEFAULT_LANG = { T1: "hi", T2: "hi", T3: "ta" };
-let lang = ["hi", "en", "ta"].includes(qs.get("lang")) ? qs.get("lang") : DEFAULT_LANG[truckId];
+// Which trucks exist depends on the road data loaded: Delhi NCR trucks T1-T3, Bengaluru truck T4.
+const health = await fetch("/healthz").then((r) => r.json()).catch(() => ({ trucks: ["T1", "T2", "T3"] }));
+const TRUCK_INFO = {
+  T1: "T1 · Gurpreet (4.2 m, 31 t)",
+  T2: "T2 · Ramesh (3.4 m, 16 t)",
+  T3: "T3 · Murugan (3.6 m, 19 t)",
+  T4: "T4 · Manjunath, Bengaluru (3.8 m, 21 t)",
+};
+const truckId = health.trucks.includes(qs.get("truck")) ? qs.get("truck") : health.trucks.includes("T2") ? "T2" : health.trucks[0];
+const DEFAULT_LANG = { T1: "hi", T2: "hi", T3: "ta", T4: "kn" };
+const LANGS = ["hi", "en", "ta", "kn"];
+let lang = LANGS.includes(qs.get("lang")) ? qs.get("lang") : DEFAULT_LANG[truckId];
 
 const $ = (id) => document.getElementById(id);
+$("truck").innerHTML = health.trucks.map((t) => `<option value="${t}">${TRUCK_INFO[t] || t}</option>`).join("");
 $("truck").value = truckId;
 $("lang").value = lang;
 $("truck").onchange = (e) => (location.search = `?truck=${e.target.value}`);
@@ -16,18 +27,19 @@ const CHIPS = {
   en: ["Start trip", "What's ahead?", "How far?", "What has been reported on my route?", "Find another route", "Help"],
   hi: ["सफ़र शुरू करो", "आगे क्या है?", "कितना दूर है?", "मेरे रास्ते पर क्या रिपोर्ट हुआ है?", "दूसरा रास्ता बताओ", "मदद"],
   ta: ["பயணம் தொடங்கு", "முன்னால் என்ன?", "எவ்வளவு தூரம்?", "என் வழியில் என்ன புகார்கள்?", "வேறு வழி", "உதவி"],
+  kn: ["ಪ್ರಯಾಣ ಪ್ರಾರಂಭಿಸು", "ಮುಂದೆ ಏನಿದೆ?", "ಎಷ್ಟು ದೂರ?", "ನನ್ನ ದಾರಿಯಲ್ಲಿ ಏನು ವರದಿಯಾಗಿದೆ?", "ಬೇರೆ ದಾರಿ ತೋರಿಸು", "ಸಹಾಯ"],
 };
 
 // Quick-report buttons: each says the same thing a driver would say out loud.
 const REPORTS = [
-  ["low_clearance", "Low bridge", { en: "low bridge here", hi: "यहाँ पुल है", ta: "இங்கே பாலம்" }],
-  ["weight_limit", "Weight limit", { en: "weight limit here", hi: "यहाँ वज़न सीमा है", ta: "இங்கே எடை வரம்பு" }],
-  ["police_check", "Police", { en: "police check here", hi: "यहाँ पुलिस चेकिंग है", ta: "இங்கே போலீஸ் சோதனை" }],
-  ["accident", "Accident", { en: "accident here", hi: "यहाँ एक्सीडेंट है", ta: "இங்கே விபத்து" }],
-  ["pothole", "Potholes", { en: "potholes here", hi: "यहाँ गड्ढे हैं", ta: "இங்கே பள்ளம்" }],
-  ["road_closed", "Road closed", { en: "road closed here", hi: "यहाँ रास्ता बंद है", ta: "இங்கே சாலை மூடல்" }],
-  ["construction", "Roadwork", { en: "construction here", hi: "यहाँ निर्माण कार्य है", ta: "இங்கே கட்டுமான பணி" }],
-  ["waterlogging", "Water", { en: "waterlogging here", hi: "यहाँ जलभराव है", ta: "இங்கே தண்ணீர் தேக்கம்" }],
+  ["low_clearance", "Low bridge", { en: "low bridge here", hi: "यहाँ पुल है", ta: "இங்கே பாலம்", kn: "ಇಲ್ಲಿ ಸೇತುವೆ ಇದೆ" }],
+  ["weight_limit", "Weight limit", { en: "weight limit here", hi: "यहाँ वज़न सीमा है", ta: "இங்கே எடை வரம்பு", kn: "ಇಲ್ಲಿ ತೂಕ ಮಿತಿ ಇದೆ" }],
+  ["police_check", "Police", { en: "police check here", hi: "यहाँ पुलिस चेकिंग है", ta: "இங்கே போலீஸ் சோதனை", kn: "ಇಲ್ಲಿ ಪೊಲೀಸ್ ತಪಾಸಣೆ ಇದೆ" }],
+  ["accident", "Accident", { en: "accident here", hi: "यहाँ एक्सीडेंट है", ta: "இங்கே விபத்து", kn: "ಇಲ್ಲಿ ಅಪಘಾತ ಆಗಿದೆ" }],
+  ["pothole", "Potholes", { en: "potholes here", hi: "यहाँ गड्ढे हैं", ta: "இங்கே பள்ளம்", kn: "ಇಲ್ಲಿ ಗುಂಡಿಗಳಿವೆ" }],
+  ["road_closed", "Road closed", { en: "road closed here", hi: "यहाँ रास्ता बंद है", ta: "இங்கே சாலை மூடல்", kn: "ಇಲ್ಲಿ ರಸ್ತೆ ಮುಚ್ಚಿದೆ" }],
+  ["construction", "Roadwork", { en: "construction here", hi: "यहाँ निर्माण कार्य है", ta: "இங்கே கட்டுமான பணி", kn: "ಇಲ್ಲಿ ನಿರ್ಮಾಣ ಕಾರ್ಯ ನಡೆಯುತ್ತಿದೆ" }],
+  ["waterlogging", "Water", { en: "waterlogging here", hi: "यहाँ जलभराव है", ta: "இங்கே தண்ணீர் தேக்கம்", kn: "ಇಲ್ಲಿ ನೀರು ನಿಂತಿದೆ" }],
 ];
 
 // ── map ────────────────────────────────────────────────────
@@ -79,10 +91,7 @@ function drawRoute(route) {
 }
 
 function blocksMe(r) {
-  if (!me) return false;
-  if (r.kind === "low_clearance" && r.value != null) return r.value < me.height_m + 0.1;
-  if (r.kind === "weight_limit" && r.value != null) return r.value < me.gvw_t;
-  return r.kind === "road_closed" || r.kind === "no_entry";
+  return blocksTruck(r, me);
 }
 
 function drawHazards(list, fresh = new Set()) {
@@ -149,7 +158,7 @@ function renderSheet(v) {
     sub = v.route ? `Fastest legal route for your truck: ${v.route.roads.join(" → ")}` : "";
   } else if (v.status === "arrived") {
     main = "You have arrived";
-    sub = "Manesar";
+    sub = destName(v);
     arrow = "✔";
   } else if (v.status === "held") {
     main = "Stopped before a restriction";
@@ -163,7 +172,7 @@ function renderSheet(v) {
     arrowCls = "stop";
   } else {
     main = `Continue on ${roadName(v.road)}`;
-    sub = v.then ? `Then ${v.then.road} in ${v.then.km} km` : `${v.remaining_km.toFixed(0)} km to Manesar`;
+    sub = v.then ? `Then ${v.then.road} in ${v.then.km} km` : `${v.remaining_km.toFixed(0)} km to ${destName(v)}`;
   }
   $("instrMain").textContent = main;
   $("instrSub").textContent = sub;
@@ -177,11 +186,15 @@ function renderSheet(v) {
   $("etaClock").textContent = v.route ? fmtClock(eta) : "–";
   $("truckchip").textContent = `${v.id} · ${v.height_m} m · ${v.gvw_t} t`;
 
+  const z = (v.route && v.route.zones) || [];
+  $("zonenote").innerHTML = z.length
+    ? `🕙 ${z.map((x) => `${escapeHtml(x.km)} km of this route is inside <b>${escapeHtml(x.name)}</b> (${escapeHtml(x.window)})${x.verified ? "" : " · sample rule, not official"}`).join("<br>")}`
+    : "";
   const list = (v.ahead || []).slice(0, 2);
   $("ahead").innerHTML = list
     .map((a) => {
-      const src = a.source === "driver" ? (a.confirms > 1 ? `Confirmed by ${a.confirms} drivers` : "Reported by a driver") : "Sample data";
-      const vote = a.source === "driver" && a.km < 4 ? `<button class="mini" data-vote="${a.id}" data-still="1">Still there</button><button class="mini" data-vote="${a.id}" data-still="0">Gone</button>` : "";
+      const src = a.source === "driver" ? (a.confirms > 1 ? `Confirmed by ${a.confirms} drivers` : "Reported by a driver") : a.source === "osm" ? "OpenStreetMap" : "Sample data";
+      const vote = (a.source === "driver" || a.source === "osm") && a.km < 4 ? `<button class="mini" data-vote="${a.id}" data-still="1">Still there</button><button class="mini" data-vote="${a.id}" data-still="0">Gone</button>` : "";
       return `<div class="item ${a.blocks ? "block" : ""}"><span class="ic">${HAZARD_ICON[a.kind] || "⚠️"}</span><span class="nm">${escapeHtml(hazardTitle(a))}<small>${src}${a.blocks ? " · your truck can't pass" : ""}</small></span>${vote}<span class="km">${a.km} km</span></div>`;
     })
     .join("");
@@ -194,8 +207,14 @@ $("ahead").addEventListener("click", async (e) => {
   await fetch(`/api/reports/${b.dataset.vote}/vote`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ truck_id: truckId, still_there: b.dataset.still === "1" }) });
 });
 
+function destName(v) {
+  return v?.destination?.name || "your destination";
+}
+
 function renderMe(v) {
   me = v;
+  $("destName").textContent = destName(v);
+  $("destLabel").textContent = v.status === "idle" ? "Going to" : v.status === "arrived" ? "Arrived at" : "Driving to";
   setStatus(v.status);
   renderSheet(v);
   drawRoute(v.route);
@@ -257,15 +276,91 @@ function renderChips() {
 function closeAll() {
   $("drawer").classList.remove("show");
   $("reportSheet").classList.remove("show");
+  $("destSheet").classList.remove("show");
 }
 document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = closeAll));
 $("reportSheet").addEventListener("click", (e) => e.target === $("reportSheet") && closeAll());
+$("destSheet").addEventListener("click", (e) => e.target === $("destSheet") && closeAll());
 $("menuBtn").onclick = () => $("drawer").classList.add("show");
 $("reportBtn").onclick = () => $("reportSheet").classList.add("show");
+
+
+// ── choosing a destination ─────────────────────────────────
+const DEST_TEXT = {
+  en: ["Where to?", "Search a town, area or place", "No place found. Try another spelling."],
+  hi: ["कहाँ जाना है?", "शहर, इलाका या जगह खोजिए", "कोई जगह नहीं मिली। दूसरी वर्तनी आज़माइए।"],
+  ta: ["எங்கே போக வேண்டும்?", "ஊர், பகுதி அல்லது இடத்தைத் தேடுங்கள்", "இடம் கிடைக்கவில்லை. வேறு எழுத்துப்பிழையில் முயலுங்கள்."],
+  kn: ["ಎಲ್ಲಿಗೆ ಹೋಗಬೇಕು?", "ಊರು, ಪ್ರದೇಶ ಅಥವಾ ಸ್ಥಳ ಹುಡುಕಿ", "ಸ್ಥಳ ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಕಾಗುಣಿತ ಪ್ರಯತ್ನಿಸಿ."],
+};
+let destTimer;
+let destSeq = 0;
+
+async function loadPlaces(q) {
+  const seq = ++destSeq;
+  const list = $("destList");
+  let r;
+  try {
+    r = await (await fetch(`/api/places?q=${encodeURIComponent(q)}&lang=${lang}&truck=${truckId}`)).json();
+  } catch {
+    return;
+  }
+  if (seq !== destSeq) return; // a newer search is already showing
+  list.innerHTML = "";
+  if (!r.places.length) {
+    list.innerHTML = `<div class="empty">${DEST_TEXT[lang][2]}</div>`;
+    return;
+  }
+  for (const p of r.places) {
+    const b = document.createElement("button");
+    b.innerHTML = `<span>${escapeHtml(p.label)}</span><small>${escapeHtml(p.detail || "")}${p.source === "osm" ? " · OpenStreetMap" : ""}</small>`;
+    b.onclick = () => chooseDestination(p);
+    list.appendChild(b);
+  }
+}
+
+async function chooseDestination(p) {
+  $("destNote").textContent = "…";
+  const res = await fetch(`/api/trucks/${truckId}/destination`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: p.name, lat: p.lat, lng: p.lng, lang }),
+  }).then((r) => r.json());
+  const out = res.result || {};
+  if (out.ok) {
+    closeAll();
+    banner("info", `Going to ${p.name}`, `${out.km} km · about ${out.minutes} min via ${(out.main_roads || out.new_roads || []).join(" → ")}`);
+    firstFit = true; // show the whole new route
+    routeKey = "";
+    follow = false;
+    poll();
+  } else {
+    $("destNote").textContent =
+      out.reason === "off_network"
+        ? `No roads for ${p.name} in the loaded map yet. Saathi knows Delhi NCR and Bengaluru and the highways around them.`
+        : `No legal route to ${p.name} for this truck.`;
+  }
+}
+
+function openDestSheet() {
+  closeAll();
+  $("destTitle").textContent = DEST_TEXT[lang][0];
+  $("destInput").placeholder = DEST_TEXT[lang][1];
+  $("destInput").value = "";
+  $("destNote").textContent = "";
+  $("destSheet").classList.add("show");
+  loadPlaces("");
+  setTimeout(() => $("destInput").focus(), 50);
+}
+$("destBtn").onclick = openDestSheet;
+$("destInput").oninput = (e) => {
+  clearTimeout(destTimer);
+  destTimer = setTimeout(() => loadPlaces(e.target.value.trim()), 350);
+};
 
 // ── the co-pilot ───────────────────────────────────────────
 const actions = {
   show_route(p) {
+    if (p.destination) $("destName").textContent = p.destination;
     if (p.rerouted) banner("warn", "New route", `Now via ${p.roads.join(" → ")} · ${p.km} km`);
     follow = true;
     poll();
@@ -343,8 +438,8 @@ $("composer").onsubmit = (e) => {
   $("input").value = "";
   if (t) agent.send(t);
 };
-$("confirmYes").onclick = () => agent.send({ hi: "हाँ", ta: "ஆம்", en: "yes" }[lang]);
-$("confirmNo").onclick = () => agent.send({ hi: "नहीं", ta: "இல்லை", en: "no" }[lang]);
+$("confirmYes").onclick = () => agent.send({ hi: "हाँ", ta: "ஆம்", kn: "ಹೌದು", en: "yes" }[lang]);
+$("confirmNo").onclick = () => agent.send({ hi: "नहीं", ta: "இல்லை", kn: "ಇಲ್ಲ", en: "no" }[lang]);
 
 async function togglePause() {
   await fetch(`/api/trucks/${truckId}/pause`, {
@@ -394,15 +489,49 @@ async function poll() {
   }
   for (const a of alerts) {
     lastAlert = Math.max(lastAlert, a.seq);
-    if (a.type === "blocked") {
-      chime("danger");
-      banner("danger", "Restriction ahead", a.text);
-    } else if (a.type === "approach") {
-      chime("info");
-    }
-    agent.sensor(`alert ${a.seq}`);
+    delivery.push(a, "poll");
   }
 }
+
+// Alerts: pushed by the server the moment they are raised; the poll above is the backup.
+const delivery = new AlertDelivery({
+  agent,
+  chime,
+  banner: (...a) => banner(...a),
+});
+window.__alerts = delivery; // for the measuring script and for debugging
+let streamUp = false;
+openAlertStream(
+  truckId,
+  () => lastAlert ?? 0,
+  (a) => {
+    if (lastAlert === null) return; // first state not loaded yet: do not replay history
+    lastAlert = Math.max(lastAlert, a.seq);
+    delivery.push(a, "sse");
+  },
+  (st) => {
+    streamUp = st === "open";
+  },
+);
+
+// A phone in a cab: keep the screen (and so the page's timers) alive, and catch up the
+// moment the page comes back to the front.
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if ("wakeLock" in navigator && document.visibilityState === "visible" && !wakeLock) {
+      wakeLock = await navigator.wakeLock.request("screen");
+      wakeLock.addEventListener("release", () => (wakeLock = null));
+    }
+  } catch {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    keepAwake();
+    poll();
+  }
+});
+keepAwake();
 
 renderChips();
 poll().then(() => agent.greet());

@@ -1,20 +1,21 @@
 """Language helpers: guess the language of a line, read numbers out of it, and say
 numbers the way a voice should read them in Hindi and Tamil.
 
-The co-pilot speaks English (en), Hindi (hi) and Tamil (ta). Hindi replies are in
-Devanagari and Tamil replies in Tamil script, with numbers written as words, so
-the speech engine reads them naturally.
+The co-pilot speaks English (en), Hindi (hi), Tamil (ta) and Kannada (kn). Replies
+are in the language's own script, with numbers written as words, so the speech engine
+reads them naturally.
 """
 
 from __future__ import annotations
 
 import re
 
-SUPPORTED = ("en", "hi", "ta")
-LANG_NAME = {"en": "English", "hi": "हिंदी", "ta": "தமிழ்"}
+SUPPORTED = ("en", "hi", "ta", "kn")
+LANG_NAME = {"en": "English", "hi": "हिंदी", "ta": "தமிழ்", "kn": "ಕನ್ನಡ"}
 
 _DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 _TAMIL = re.compile(r"[\u0B80-\u0BFF]")
+_KANNADA = re.compile(r"[\u0C80-\u0CFF]")
 
 # Common words in romanised Hindi ("Hinglish"), as typed or as some recognisers spell it.
 _HINGLISH = {
@@ -28,6 +29,8 @@ _HINGLISH = {
 def detect(text: str, default: str = "en") -> str:
     """Best guess at the language of one line. Script wins; then romanised Hindi
     words; otherwise ``default`` for very short lines and English for the rest."""
+    if _KANNADA.search(text):
+        return "kn"
     if _TAMIL.search(text):
         return "ta"
     if _DEVANAGARI.search(text):
@@ -94,22 +97,64 @@ _WORD_VALUES.update(
     }
 )
 
+# ─── Kannada numbers ──────────────────────────────────────────────────────
+
+_KN_UNITS = ["", "ಒಂದು", "ಎರಡು", "ಮೂರು", "ನಾಲ್ಕು", "ಐದು", "ಆರು", "ಏಳು", "ಎಂಟು", "ಒಂಬತ್ತು"]
+_KN_TEENS = ["ಹತ್ತು", "ಹನ್ನೊಂದು", "ಹನ್ನೆರಡು", "ಹದಿಮೂರು", "ಹದಿನಾಲ್ಕು", "ಹದಿನೈದು", "ಹದಿನಾರು", "ಹದಿನೇಳು", "ಹದಿನೆಂಟು", "ಹತ್ತೊಂಬತ್ತು"]
+_KN_TEN_STEMS = ["", "", "ಇಪ್ಪತ್ತ", "ಮೂವತ್ತ", "ನಲವತ್ತ", "ಐವತ್ತ", "ಅರವತ್ತ", "ಎಪ್ಪತ್ತ", "ಎಂಬತ್ತ", "ತೊಂಬತ್ತ"]
+# What a unit looks like after "…ತ್ತ" (the vowel merges): ಇಪ್ಪತ್ತ + ೊಂದು = ಇಪ್ಪತ್ತೊಂದು
+_KN_JOIN = ["", "ೊಂದು", "ೆರಡು", "ಮೂರು", "ನಾಲ್ಕು", "ೈದು", "ಾರು", "ೇಳು", "ೆಂಟು", "ೊಂಬತ್ತು"]
+_KN_HUNDREDS = {1: "ನೂರು", 2: "ಇನ್ನೂರು", 3: "ಮುನ್ನೂರು", 4: "ನಾನೂರು", 5: "ಐನೂರು", 6: "ಆರುನೂರು", 7: "ಏಳುನೂರು", 8: "ಎಂಟುನೂರು", 9: "ಒಂಬೈನೂರು"}
+_KN_HUNDREDS_JOIN = {1: "ನೂರ", 2: "ಇನ್ನೂರ", 3: "ಮುನ್ನೂರ", 4: "ನಾನೂರ", 5: "ಐನೂರ", 6: "ಆರುನೂರ", 7: "ಏಳುನೂರ", 8: "ಎಂಟುನೂರ", 9: "ಒಂಬೈನೂರ"}
+_KN_HALF = {1: "ಒಂದೂವರೆ", 2: "ಎರಡೂವರೆ", 3: "ಮೂರೂವರೆ", 4: "ನಾಲ್ಕೂವರೆ", 5: "ಐದೂವರೆ", 6: "ಆರೂವರೆ", 7: "ಏಳೂವರೆ", 8: "ಎಂಟೂವರೆ", 9: "ಒಂಬತ್ತೂವರೆ"}
+
+for _i in range(1, 10):
+    _WORD_VALUES[_KN_UNITS[_i]] = float(_i)
+for _i, _w in enumerate(_KN_TEENS):
+    _WORD_VALUES[_w] = float(10 + _i)
+for _i in range(2, 10):
+    _WORD_VALUES[_KN_TEN_STEMS[_i] + "ು"] = float(_i * 10)
+for _i, _w in _KN_HALF.items():
+    _WORD_VALUES[_w] = _i + 0.5
+
+
+def _kn_int(n: int) -> str:
+    if n == 0:
+        return "ಸೊನ್ನೆ"
+    if n < 10:
+        return _KN_UNITS[n]
+    if n < 20:
+        return _KN_TEENS[n - 10]
+    if n < 100:
+        t, u = divmod(n, 10)
+        return _KN_TEN_STEMS[t] + ("ು" if u == 0 else _KN_JOIN[u])
+    if n < 1000:
+        h, r = divmod(n, 100)
+        return _KN_HUNDREDS[h] if r == 0 else f"{_KN_HUNDREDS_JOIN[h]} {_kn_int(r)}"
+    if n < 100000:
+        th, r = divmod(n, 1000)
+        head = "ಸಾವಿರ" if th == 1 else f"{_kn_int(th)} ಸಾವಿರ"
+        return head if r == 0 else f"{head} {_kn_int(r)}"
+    return str(n)
+
+
 _HALF_PREFIX = {"साढ़े", "साढे", "sadhe", "saadhe", "sade"}
 _DEV_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 _TA_DIGITS = str.maketrans("௦௧௨௩௪௫௬௭௮௯", "0123456789")
+_KN_DIGITS = str.maketrans("೦೧೨೩೪೫೬೭೮೯", "0123456789")
 
 
 def parse_number(text: str) -> float | None:
     """The first number in a line, in digits or in words (English, Hindi, Tamil)."""
-    t = text.translate(_DEV_DIGITS).translate(_TA_DIGITS).lower()
+    t = text.translate(_DEV_DIGITS).translate(_TA_DIGITS).translate(_KN_DIGITS).lower()
     m = re.search(r"(\d+(?:[.,]\d+)?)", t)
-    tokens = re.findall(r"[\w\u0900-\u097F\u0B80-\u0BFF\u200c\u200d]+", t)
+    tokens = re.findall(r"[\w\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF\u200c\u200d]+", t)
     digit_val = float(m.group(1).replace(",", ".")) if m else None
     if digit_val is not None:
         # "3 point 5" / "3 दशमलव 5" / "साढ़े 3"
         if re.search(r"(?:साढ़े|साढे|sadhe|saadhe|sade)\s*" + re.escape(m.group(1)), t):
             return digit_val + 0.5
-        pm = re.search(re.escape(m.group(1)) + r"\s*(?:point|दशमलव|புள்ளி)\s*(\d)", t)
+        pm = re.search(re.escape(m.group(1)) + r"\s*(?:point|दशमलव|புள்ளி|ಪಾಯಿಂಟ್)\s*(\d)", t)
         if pm:
             return digit_val + int(pm.group(1)) / 10
         if re.search(re.escape(m.group(1)) + r"\s*(?:and a half|ரை|அரை)", t):
@@ -122,7 +167,7 @@ def parse_number(text: str) -> float | None:
             v = _WORD_VALUES[tok]
             nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
             nxt2 = tokens[i + 2] if i + 2 < len(tokens) else ""
-            if nxt in ("point", "दशमलव", "புள்ளி") and nxt2 in _WORD_VALUES:
+            if nxt in ("point", "दशमलव", "புள்ளி", "ಪಾಯಿಂಟ್") and nxt2 in _WORD_VALUES:
                 return v + _WORD_VALUES[nxt2] / 10
             if nxt == "and" and nxt2 == "a":
                 return v + 0.5
@@ -197,4 +242,10 @@ def num(x: float, lang: str) -> str:
             base = {1: "ஒன்றரை", 2: "இரண்டரை", 3: "மூன்றரை", 4: "நான்கரை", 5: "ஐந்தரை", 6: "ஆறரை", 7: "ஏழரை", 8: "எட்டரை", 9: "ஒன்பதரை"}
             return base[whole]
         return f"{_ta_int(whole)} புள்ளி {_ta_int(int(round(frac * 10)))}"
+    if lang == "kn":
+        if frac == 0:
+            return _kn_int(whole)
+        if frac == 0.5 and 1 <= whole <= 9:
+            return _KN_HALF[whole]
+        return f"{_kn_int(whole)} ಪಾಯಿಂಟ್ {_kn_int(int(round(frac * 10)))}"
     return f"{whole}" if frac == 0 else f"{x:.1f}"
