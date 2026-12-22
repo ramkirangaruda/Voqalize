@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import os
 import random
 import threading
@@ -130,6 +131,8 @@ class Store:
         self.db_path = db_path or os.environ.get("COPILOT_DB") or None
         self.db = dbmod.connect(self.db_path)  # DATABASE_URL (PostgreSQL) wins over a path
         self.restrictions: dict[str, Restriction] = {}
+        # Which OSM items show near which route: {id(route): (route, box, {restriction id: bool})}
+        self._vis_cache: dict[int, tuple[Route, tuple[float, float, float, float], dict[str, bool]]] = {}
         self._load_restrictions()
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
         self._alert_seq = 0
@@ -899,14 +902,43 @@ class Store:
 
     def _visible(self, r: Restriction, routes: list[Route]) -> bool:
         """Driver and sample reports always show. A real road network carries thousands of
-        OpenStreetMap items, so those show only near a truck's route (or when there are few)."""
+        OpenStreetMap items, so those show only near a truck's route (or when there are few).
+
+        This runs for every OSM item on every page poll, so the answer is remembered per
+        route (a new route is a new object) and items outside the route's box are skipped
+        without measuring: on a 0.1 CPU free host the plain version took over 10 s a poll."""
         if r.source != "osm":
             return True
-        return any(geo.km_along(rt, r.lat, r.lng, self.OSM_PIN_KM) is not None for rt in routes)
+        for rt in routes:
+            entry = self._vis_cache.get(id(rt))
+            if entry is None or entry[0] is not rt:  # first time, or the id was reused
+                entry = (rt, self._route_box(rt), {})
+                self._vis_cache[id(rt)] = entry
+            _, (s, w, n, e), seen = entry
+            hit = seen.get(r.id)
+            if hit is None:
+                hit = s <= r.lat <= n and w <= r.lng <= e and geo.km_along(rt, r.lat, r.lng, self.OSM_PIN_KM) is not None
+                seen[r.id] = hit
+            if hit:
+                return True
+        return False
+
+    def _route_box(self, rt: Route) -> tuple[float, float, float, float]:
+        """The route's bounding box widened by OSM_PIN_KM (south, west, north, east)."""
+        if not rt.points:
+            return (1.0, 1.0, -1.0, -1.0)  # empty: nothing is inside
+        lats = [p[0] for p in rt.points]
+        lngs = [p[1] for p in rt.points]
+        dlat = self.OSM_PIN_KM / 110.57
+        dlng = self.OSM_PIN_KM / (111.32 * max(0.2, math.cos(math.radians(max(abs(min(lats)), abs(max(lats)))))))
+        return (min(lats) - dlat, min(lngs) - dlng, max(lats) + dlat, max(lngs) + dlng)
 
     def snapshot(self) -> dict:
         with self.lock:
             routes = [lt.route for lt in self.trucks.values() if lt.route]
+            live = {id(rt) for rt in routes}
+            for k in [k for k in self._vis_cache if k not in live]:
+                del self._vis_cache[k]  # routes that were replaced or finished
             active = [r for r in self.restrictions.values() if r.active]
             osm_total = sum(1 for r in active if r.source == "osm")
             shown = [r for r in active if self._visible(r, routes)] if osm_total > 60 else active
