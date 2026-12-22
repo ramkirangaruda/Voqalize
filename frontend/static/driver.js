@@ -494,17 +494,20 @@ $("sim").onchange = (e) =>
   fetch("/api/sim", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ factor: +e.target.value }) });
 
 // ── polling the shared state ───────────────────────────────
+let pins = [];
+let pinsVersion = "";
 async function poll() {
   let s;
   try {
-    s = await (await fetch(`/api/state?truck=${truckId}&after=${lastAlert ?? 0}`)).json();
+    s = await (await fetch(`/api/state?truck=${truckId}&after=${lastAlert ?? 0}&rv=${pinsVersion}`)).json();
   } catch {
     return;
   }
   $("sim").value = s.sim_factor;
   renderMe(s.me);
   drawTrucks(s.trucks);
-  drawHazards(s.restrictions);
+  if (s.restrictions) { pins = s.restrictions; pinsVersion = s.rv; }
+  drawHazards(pins);
   const alerts = s.me.alerts || [];
   if (lastAlert === null) {
     lastAlert = alerts.reduce((m, a) => Math.max(m, a.seq), 0);
