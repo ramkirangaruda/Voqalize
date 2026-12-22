@@ -1,8 +1,9 @@
 name: Build road data
 
-# Builds the real roads from OpenStreetMap and publishes the result,
-# roads.json.gz, as an asset of the GitHub release "road-data". The hosted server downloads
-# it while it builds (tools/get_roads.py), so the big file never has to be committed.
+# Builds the real roads from OpenStreetMap and publishes them as assets of the GitHub release
+# "road-data": roads.json.gz (full detail) and roads-slim.json.gz (simpler shapes, for 512 MB
+# servers). The hosted server downloads one of them
+# while it builds (tools/get_roads.py), so the big files never have to be committed.
 #
 # Run it from the Actions tab ("Run workflow") the first time and whenever the regions in
 # tools/fetch_osm.py change. It also refreshes itself on the 1st of every month.
@@ -80,15 +81,19 @@ jobs:
           path: tools/.osm_cache
           key: osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-${{ github.run_id }}
 
-      - name: Check the file loads
+      - name: Make the light copy for small servers
+        # Same roads, simpler shapes (5 m): fits Render's 512 MB free instance. See tools/slim_roads.py.
+        run: python tools/slim_roads.py backend/data/roads.json.gz backend/data/roads-slim.json.gz
+
+      - name: Check both files load
         run: |
           python - <<'EOF'
           import gzip, json, os
-          p = "backend/data/roads.json.gz"
-          g = json.load(gzip.open(p, "rt", encoding="utf-8"))
-          meta = g.get("meta", {})
-          print(f"{os.path.getsize(p) / 1e6:.1f} MB, {len(g['nodes'])} nodes, {len(g['edges'])} edges, regions {meta.get('regions')}")
-          assert len(g["edges"]) > 1000, "suspiciously few roads"
+          for p in ("backend/data/roads.json.gz", "backend/data/roads-slim.json.gz"):
+              g = json.load(gzip.open(p, "rt", encoding="utf-8"))
+              meta = g.get("meta", {})
+              print(f"{p}: {os.path.getsize(p) / 1e6:.1f} MB, {len(g['nodes'])} nodes, {len(g['edges'])} edges, regions {meta.get('regions')}")
+              assert len(g["edges"]) > 1000, "suspiciously few roads"
           EOF
 
       - name: Publish as release asset
@@ -99,5 +104,7 @@ jobs:
             gh release create road-data --title "Road data (OpenStreetMap)" --latest=false \
               --notes "roads.json.gz for the hosted server, built by the 'Build road data' workflow. Road data (c) OpenStreetMap contributors, ODbL."
           fi
-          gh release upload road-data backend/data/roads.json.gz --clobber
-          echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/download/road-data/roads.json.gz" >> "$GITHUB_STEP_SUMMARY"
+          gh release upload road-data backend/data/roads.json.gz backend/data/roads-slim.json.gz --clobber
+          for f in roads.json.gz roads-slim.json.gz; do
+            echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/download/road-data/$f" >> "$GITHUB_STEP_SUMMARY"
+          done

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Download the published road data (roads.json.gz) for a hosted server.
+"""Download the published road data for a hosted server into backend/data/roads.json.gz.
 
-    python tools/get_roads.py              # uses ROADS_URL, else the repo's "road-data" release
+    python tools/get_roads.py              # uses ROADS_URL, else the repo's slim road file
     python tools/get_roads.py --force      # download again even if the file is already there
 
-The "Build road data" GitHub workflow builds roads.json.gz from OpenStreetMap and attaches
-it to the release "road-data". Hosts run this script while they build, so the server starts
-with the real roads without the big file being committed.
+The "Build road data" GitHub workflow builds the roads from OpenStreetMap and attaches two
+files to the release "road-data": roads.json.gz (full detail, about 575 MB in memory with
+both regions) and roads-slim.json.gz (road shapes simplified to 5 m, about 340 MB, the
+default here because it fits a 512 MB free instance). Hosts run this script while they
+build, so the server starts with the real roads without the big file being committed.
 
 It never fails the build: if the download does not work, the server still starts on the
 small demo network and /healthz shows "roads": "demo". Standard library only.
@@ -25,7 +27,7 @@ import time
 import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_URL = "https://github.com/ramkirangaruda/voqalize/releases/download/road-data/roads.json.gz"
+DEFAULT_URL = "https://github.com/ramkirangaruda/voqalize/releases/download/road-data/roads-slim.json.gz"
 DEFAULT_OUT = os.path.join(ROOT, "backend", "data", "roads.json.gz")
 
 
@@ -52,6 +54,7 @@ def download(url: str, out: str, tries: int = 4) -> str:
                 tmp = f.name
                 shutil.copyfileobj(resp, f)
             summary = check(tmp)
+            os.chmod(tmp, 0o644)
             os.replace(tmp, out)
             return summary
         except Exception as exc:  # noqa: BLE001 - report and retry anything
