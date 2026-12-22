@@ -15,6 +15,7 @@ in and speech out) move together in one ``configure`` call.
 """
 
 from __future__ import annotations
+import asyncio
 
 from collections.abc import AsyncGenerator
 
@@ -84,7 +85,7 @@ class CoPilotBrain(Brain):
 
     async def on_user_message(self, session: Session, msg: UserMessage) -> AsyncGenerator[Speech, None]:
         assert self.copilot is not None
-        reply = self.copilot.handle(msg.text, msg.language)
+        reply = await asyncio.to_thread(self.copilot.handle, msg.text, msg.language)
         if reply.intent == "fallback" and llm.enabled():
             said = await llm.answer(msg.text, reply.lang, self.copilot.role, self.copilot.truck_id)
             if said:

@@ -8,6 +8,7 @@ a hazard one driver reports is on every other driver's map on their next poll.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import random
@@ -17,8 +18,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from . import geo
+from . import geo, livegps, roadnet
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
+from .places import Place
 
 # One real second of simulation covers this many seconds of driving.
 DEFAULT_SIM_FACTOR = 20.0
@@ -31,6 +33,8 @@ KIND_LABEL_EN = {
     "weight_limit": "weight limit",
     "road_closed": "road closed",
     "no_entry": "no entry for trucks",
+    "timed_ban": "truck ban at this hour",
+    "axle_limit": "axle load limit",
     "police_check": "police checkpoint",
     "accident": "accident",
     "pothole": "potholes",
@@ -40,8 +44,9 @@ KIND_LABEL_EN = {
 
 
 def _point_on_edge(edge_id: str, frac: float) -> tuple[float, float]:
-    e = EDGES[edge_id]
-    pts = e.points(NODES)
+    """A point on one of the hand-drawn demo roads (used to place the sample reports)."""
+    e = geo.DEMO_EDGES[edge_id]
+    pts = e.points(geo.DEMO_NODES)
     total = geo.polyline_km(pts)
     target = total * frac
     acc = 0.0
@@ -61,6 +66,15 @@ SEED = [
     ("R2", "weight_limit", 25.0, "E4", 0.5, "Old flyover, 25 t load limit (sample data)"),
     ("R3", "police_check", None, "E1", 0.6, "Border checkpost, papers checked (sample data)"),
     ("R4", "construction", None, "E17", 0.4, "Single lane due to construction (sample data)"),
+]
+
+
+# Sample reports for Bengaluru, as (id, kind, value, lat, lng, note). Illustrative only: they
+# show how driver reports sit beside OpenStreetMap data and are not from any real driver.
+SEED_BLR = [
+    ("R5", "police_check", None, 12.7790, 77.7690, "Border checkpost near Attibele, papers checked (sample data)"),
+    ("R6", "construction", None, 12.8650, 77.6600, "Flyover work on Hosur Road, one lane (sample data)"),
+    ("R7", "low_clearance", 4.0, 13.0285, 77.5330, "Railway underpass, 4.0 m clearance (sample data)"),
 ]
 
 
@@ -85,10 +99,25 @@ class LiveTruck:
     alerts: list[Alert] = field(default_factory=list)
     alerted: set[str] = field(default_factory=set)
     last_reroute: dict | None = None
+    # Where this truck starts and where it is going. Set by Store._default_trip, changed by
+    # Store.set_destination at any time, including part-way through a trip.
+    origin: Place | None = None
+    dest: Place | None = None
+    origin_anchor: roadnet.Anchor | None = None
+    dest_anchor: roadnet.Anchor | None = None
+    # Real GPS. ``source`` becomes "gps" at the first fix from a phone and stays: after that the
+    # simulator never moves this truck. ``live`` is the last accepted fix.
+    source: str = "sim"
+    gps: livegps.GpsState = field(default_factory=livegps.GpsState)
+    live: dict | None = None
+    planned_from: tuple[float, float] | None = None  # where the idle preview route was planned from
 
     def position(self) -> tuple[float, float]:
+        if self.live is not None:
+            return (self.live["lat"], self.live["lng"])
         if self.route is None:
-            return NODES[geo.START].pos
+            a = self.origin_anchor
+            return (a.lat, a.lng) if a else (0.0, 0.0)
         return self.route.position_at(self.km)
 
 
@@ -104,7 +133,11 @@ class Store:
         self._load_restrictions()
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
         self._alert_seq = 0
+        # Called with (truck_id, alert dict) whenever an alert is raised. The web layer
+        # uses it to push the alert to the page at once instead of waiting for a poll.
+        self.alert_hook = None
         for lt in self.trucks.values():
+            self._default_trip(lt)
             lt.route = self.plan(lt.truck.id)
         self._seed_history()
 
@@ -121,6 +154,11 @@ class Store:
             CREATE TABLE IF NOT EXISTS events (
               id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, truck_id TEXT, kind TEXT, detail TEXT
             );
+            CREATE TABLE IF NOT EXISTS gps_points (
+              id INTEGER PRIMARY KEY AUTOINCREMENT, truck_id TEXT, trip_id TEXT, ts REAL,
+              lat REAL, lng REAL, acc REAL, speed REAL, bearing REAL, km REAL, status TEXT
+            );
+            CREATE INDEX IF NOT EXISTS gps_points_truck_ts ON gps_points (truck_id, ts);
             CREATE TABLE IF NOT EXISTS trips (
               id TEXT PRIMARY KEY, truck_id TEXT, started REAL, ended REAL, km REAL,
               warnings INTEGER, roads TEXT, status TEXT
@@ -134,14 +172,38 @@ class Store:
             now = time.time()
             for rid, kind, value, edge, frac, note in SEED:
                 lat, lng = _point_on_edge(edge, frac)
-                self._insert(Restriction(rid, kind, value, lat, lng, edge, note, "seed", None, now - 86400 * 30))
+                self._insert(Restriction(rid, kind, value, lat, lng, geo.nearest_edge(lat, lng, 3.0), note, "seed", None, now - 86400 * 30))
             rows = self.db.execute("SELECT * FROM restrictions").fetchall()
+        if geo.DATASET != "demo" and geo.covers("BLR") and not any(r["id"] == "R5" for r in rows):
+            now = time.time()
+            for rid, kind, value, lat, lng, note in SEED_BLR:
+                self._insert(Restriction(rid, kind, value, lat, lng, geo.nearest_edge(lat, lng, 3.0), note, "seed", None, now - 86400 * 30))
+            rows = self.db.execute("SELECT * FROM restrictions").fetchall()
+        saved_osm: dict[str, sqlite3.Row] = {}
         for r in rows:
+            if r["source"] == "osm":
+                saved_osm[r["id"]] = r
+                continue
+            edge = r["edge_id"]
+            if geo.DATASET == "demo" and edge not in EDGES:
+                continue  # a report saved on a different road network: not meaningful here
+            if edge not in EDGES:
+                edge = geo.nearest_edge(r["lat"], r["lng"], 3.0)  # re-attach to the active network
             self.restrictions[r["id"]] = Restriction(
-                r["id"], r["kind"], r["value"], r["lat"], r["lng"], r["edge_id"], r["note"],
+                r["id"], r["kind"], r["value"], r["lat"], r["lng"], edge, r["note"],
                 r["source"], r["reported_by"], r["created_at"], r["client_ref"],
                 r["text"] or "", r["confirms"] or 1, r["disputes"] or 0, r["last_confirmed"] or r["created_at"],
             )
+        # What OpenStreetMap itself says about the roads, with any driver votes saved on it.
+        self.osm_ids: set[str] = set()
+        if geo.DATASET == "osm":
+            for r in (dataclasses.replace(x) for x in geo.OSM_RESTRICTIONS):
+                saved = saved_osm.get(r.id)
+                if saved is not None:
+                    r.confirms, r.disputes = saved["confirms"] or 1, saved["disputes"] or 0
+                    r.last_confirmed = saved["last_confirmed"] or 0.0
+                self.restrictions[r.id] = r
+                self.osm_ids.add(r.id)
 
     def _insert(self, r: Restriction) -> None:
         self.db.execute(
@@ -153,6 +215,8 @@ class Store:
         self.db.commit()
 
     def _save_counts(self, r: Restriction) -> None:
+        if r.source == "osm" and not self.db.execute("SELECT 1 FROM restrictions WHERE id=?", (r.id,)).fetchone():
+            self._insert(r)  # a first driver vote on an OpenStreetMap item makes it a saved row
         self.db.execute(
             "UPDATE restrictions SET confirms=?, disputes=?, last_confirmed=?, value=? WHERE id=?",
             (r.confirms, r.disputes, r.last_confirmed, r.value, r.id),
@@ -239,7 +303,7 @@ class Store:
             rid = f"D{len([r for r in self.restrictions.values() if r.source == 'driver']) + 1}-{uuid.uuid4().hex[:4]}"
             now = time.time()
             r = Restriction(
-                rid, kind, value, lat, lng, geo.nearest_edge(lat, lng), note, "driver", reported_by, now, client_ref,
+                rid, kind, value, lat, lng, geo.nearest_edge(lat, lng, 3.0), note, "driver", reported_by, now, client_ref,
                 text=text, confirms=1, disputes=0, last_confirmed=now,
             )
             self._insert(r)
@@ -272,13 +336,91 @@ class Store:
             self.restrictions = {k: v for k, v in self.restrictions.items() if v.source != "driver"}
             for tid in self.trucks:
                 self.trucks[tid] = LiveTruck(TRUCKS[tid])
+                self._default_trip(self.trucks[tid])
                 self.trucks[tid].route = self.plan(tid)
 
     # ─── routing ──────────────────────────────────────────────────────
 
+    # Trips: where each truck starts and where it is going.
+
+    def _place_anchor(self, place: Place, max_km: float = 25.0) -> roadnet.Anchor | None:
+        """The road nearest to a place. None when the place is too far from any road we know."""
+        return roadnet.nearest(place.lat, place.lng, max_km)
+
+    def _default_trip(self, lt: LiveTruck) -> None:
+        o, d = geo.DEFAULT_TRIPS.get(lt.truck.id, geo.DEFAULT_TRIPS["T1"])
+        if geo.DATASET == "demo":
+            o, d = ("Kundli border", NODES["KUN"].lat, NODES["KUN"].lng), ("Manesar", NODES["MAN"].lat, NODES["MAN"].lng)
+        lt.origin, lt.dest = Place(o[0], o[1], o[2]), Place(d[0], d[1], d[2])
+        lt.origin_anchor = self._place_anchor(lt.origin)
+        lt.dest_anchor = self._place_anchor(lt.dest)
+
     def plan(self, truck_id: str) -> Route | None:
-        t = TRUCKS[truck_id]
-        return geo.shortest_route(geo.START, geo.END, t, self.list_restrictions())
+        """The route from the truck's start to its destination, for the trip about to begin."""
+        lt = self.trucks[truck_id]
+        if lt.origin_anchor is None or lt.dest_anchor is None:
+            return None
+        return geo.plan_route(lt.origin_anchor, lt.dest_anchor, lt.truck, self.list_restrictions())
+
+    def _current_anchor(self, lt: LiveTruck) -> tuple[roadnet.Anchor, str | None]:
+        """The road position of a truck that is part-way along its route, and which end of
+        that road it is heading towards ('a' or 'b')."""
+        route = lt.route
+        eid, k0, k1 = route.edge_at(lt.km)
+        lat, lng = route.position_at(lt.km)
+        pts, cum = roadnet.edge_profile(eid)
+
+        def frac(p: tuple[float, float]) -> float:
+            best = (1e9, 0.0)
+            for i in range(len(pts) - 1):
+                d, f = geo._point_segment_km(p, pts[i], pts[i + 1])
+                if d < best[0]:
+                    best = (d, (cum[i] + f * (cum[i + 1] - cum[i])) / (cum[-1] or 1.0))
+            return best[1]
+
+        f_now, f_start, f_end = frac((lat, lng)), frac(route.position_at(k0)), frac(route.position_at(k1))
+        heading = None if abs(f_end - f_start) < 1e-9 else ("b" if f_end > f_start else "a")
+        return roadnet.Anchor(eid, f_now, lat, lng), heading
+
+    def set_destination(self, truck_id: str, place: Place) -> dict:
+        """Send a truck somewhere new. Works before a trip, during one (the truck is rerouted
+        from where it is) and after arrival (the next trip starts from where it stopped)."""
+        with self.lock:
+            lt = self.trucks[truck_id]
+            anchor = self._place_anchor(place)
+            if anchor is None:
+                return {"ok": False, "reason": "off_network", "place": place.name}
+            if lt.status in ("driving", "paused", "held") and lt.route is not None:
+                previous = lt.dest
+                lt.dest, lt.dest_anchor = place, anchor
+                summary = self.reroute(truck_id, reason="destination")
+                if not summary.get("ok"):
+                    lt.dest, lt.dest_anchor = previous, self._place_anchor(previous) if previous else None
+                    summary = {**summary, "reason": "no_route", "place": place.name}
+                    return summary
+                summary.update({"destination": place.name, "place": place.name})
+                self.log(truck_id, "destination_change", {"to": place.name, "km": summary.get("km")})
+                return summary
+            if lt.status == "arrived":
+                lt.origin, lt.origin_anchor = lt.dest, lt.dest_anchor
+                lt.status, lt.km = "idle", 0.0
+            lt.dest, lt.dest_anchor = place, anchor
+            lt.route = self.plan(truck_id)
+            lt.km = 0.0
+            lt.alerted = set()
+            if lt.route is None:
+                return {"ok": False, "reason": "no_route", "place": place.name}
+            self.log(truck_id, "destination_set", {"to": place.name, "km": round(lt.route.km, 1)})
+            return {
+                "ok": True,
+                "place": place.name,
+                "destination": place.name,
+                "km": round(lt.route.km, 1),
+                "minutes": round(lt.route.hours * 60),
+                "new_roads": lt.route.roads,
+                "main_roads": lt.route.roads_by_km[:3],
+                "toll_km": round(lt.route.toll_km, 1),
+            }
 
     def restrictions_on_route(self, truck_id: str, ahead_only: bool = True) -> list[tuple[Restriction, float]]:
         """Restrictions on the truck's current route, with km from the truck, nearest first."""
@@ -304,8 +446,9 @@ class Store:
         t = TRUCKS[truck_id]
         return [(r, d) for r, d in self.restrictions_on_route(truck_id) if r.blocks(t)]
 
-    def reroute(self, truck_id: str) -> dict:
-        """Replan from where the truck is now, around everything it cannot pass.
+    def reroute(self, truck_id: str, reason: str = "blockers", origin_override: tuple | None = None) -> dict:
+        """Replan from where the truck is now, around everything it cannot pass and towards
+        its current destination.
 
         Returns a summary: the old and new route, and which restrictions forced it.
         """
@@ -315,37 +458,24 @@ class Store:
             blockers = [r for r, _ in self.blocking_ahead(truck_id)]
             old = lt.route
             restrictions = self.list_restrictions()
-            if old is None or lt.status in ("idle", "arrived") or lt.km <= 0.01:
-                new = geo.shortest_route(geo.START, geo.END, t, restrictions)
-                head_used = False
-            else:
-                eid, k0, k1 = old.edge_at(lt.km)
-                e = EDGES[eid]
-                # Which end of the current edge are we heading to?
-                end_pos = old.position_at(k1)
-                fwd_end = e.b if geo.haversine_km(end_pos, NODES[e.b].pos) < geo.haversine_km(end_pos, NODES[e.a].pos) else e.a
-                back_end = e.a if fwd_end == e.b else e.b
-                cur = old.position_at(lt.km)
-                edge_blocked = any(r.edge_id == eid for r in blockers)
-                candidates = []
-                # Carry on to the end of this edge, then replan.
-                if not edge_blocked:
-                    idx = [i for i, k in enumerate(old.cum_km) if lt.km < k <= k1 + 1e-9]
-                    head = [cur] + [old.points[i] for i in idx]
-                    steps = geo.shortest_steps(fwd_end, geo.END, t, restrictions)
-                    if steps is not None:
-                        candidates.append(geo.build_route(steps, head, eid))
-                # Turn back to the start of this edge, then replan (only if we must).
-                if not candidates:
-                    idx = [i for i, k in enumerate(old.cum_km) if k0 - 1e-9 <= k < lt.km]
-                    head = [cur] + [old.points[i] for i in reversed(idx)]
-                    steps = geo.shortest_steps(back_end, geo.END, t, restrictions)
-                    if steps is not None:
-                        candidates.append(geo.build_route(steps, head, eid))
-                new = min(candidates, key=lambda r: r.hours) if candidates else None
+            if lt.dest_anchor is None:
+                return {"ok": False, "blockers": [r.id for r in blockers]}
+            if origin_override is not None:
+                # Real GPS: the truck is somewhere we matched to a road, not where the route says.
+                origin, heading = origin_override
+                blocked_here = any(r.edge_id == origin.edge_id for r in blockers)
                 head_used = True
+            elif old is None or lt.status in ("idle", "arrived") or lt.km <= 0.01:
+                origin, heading, blocked_here, head_used = lt.origin_anchor, None, False, False
+            else:
+                origin, heading = self._current_anchor(lt)
+                blocked_here = any(r.edge_id == origin.edge_id for r in blockers)
+                head_used = True
+            new = geo.plan_route(origin, lt.dest_anchor, t, restrictions, heading=heading if not blocked_here else (
+                "a" if heading == "b" else "b" if heading == "a" else None))
             if new is None:
-                lt.status = "held"
+                if reason == "blockers":
+                    lt.status = "held"
                 summary = {"ok": False, "blockers": [r.id for r in blockers]}
             else:
                 lt.trip_km += lt.km if head_used else 0.0
@@ -356,14 +486,17 @@ class Store:
                     "blockers": [r.id for r in blockers],
                     "old_roads": old.roads if old else [],
                     "new_roads": new.roads,
+                    "main_roads": new.roads_by_km[:3],
+                    "toll_km": round(new.toll_km, 1),
                     "km": round(new.km, 1),
                     "minutes": round(new.hours * 60),
                     "added_minutes": round((new.hours - (old.hours if old else new.hours)) * 60) if old else 0,
+                    "reason": reason,
                 }
                 if lt.status == "held":
                     lt.status = "driving"
-                # Clear "blocked" alerts so a new blocker can be announced.
-                lt.alerted = {a for a in lt.alerted if not a.startswith("blocked:")}
+                # Clear "blocked" and "approach" alerts so a new route can announce its own.
+                lt.alerted = {a for a in lt.alerted if not a.startswith(("blocked:", "approach:"))}
             lt.last_reroute = summary
             if blockers:
                 self.log(truck_id, "reroute", summary)
@@ -375,6 +508,12 @@ class Store:
         with self.lock:
             lt = self.trucks[truck_id]
             if lt.status in ("idle", "arrived"):
+                if lt.status == "arrived":  # "Again": drive the same trip from its start
+                    d0 = geo.DEFAULT_TRIPS.get(truck_id, geo.DEFAULT_TRIPS["T1"])[0]
+                    if geo.DATASET == "demo":
+                        d0 = ("Kundli border", NODES["KUN"].lat, NODES["KUN"].lng)
+                    lt.origin = Place(*d0)
+                    lt.origin_anchor = self._place_anchor(lt.origin)
                 lt.route = self.plan(truck_id)
                 lt.km = 0.0
                 lt.trip_km = 0.0
@@ -401,36 +540,107 @@ class Store:
 
     def _alert(self, lt: LiveTruck, type_: str, rid: str | None, text: str) -> None:
         self._alert_seq += 1
-        lt.alerts.append(Alert(self._alert_seq, type_, rid, text, time.time()))
+        alert = Alert(self._alert_seq, type_, rid, text, time.time())
+        lt.alerts.append(alert)
         del lt.alerts[:-30]
+        if self.alert_hook is not None:
+            try:
+                self.alert_hook(lt.truck.id, alert.__dict__.copy())
+            except Exception:  # a broken listener must never stop the simulation
+                pass
+
+    def _alert_blocked(self, lt: LiveTruck, r: Restriction, d: float) -> None:
+        key = f"blocked:{r.id}"
+        if key not in lt.alerted:
+            lt.alerted.add(key)
+            self._alert(lt, "blocked", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} ahead blocks this truck")
+            lt.warnings += 1
+            self.log(lt.truck.id, "restriction_alert", {"restriction": r.id, "km_ahead": round(d, 1)})
+
+    def _alert_approach(self, lt: LiveTruck) -> None:
+        for r, d in self.restrictions_on_route(lt.truck.id):
+            key = f"approach:{r.id}"
+            if r.reported_by == lt.truck.id:
+                continue
+            if not r.blocks(lt.truck) and d <= APPROACH_KM and key not in lt.alerted:
+                lt.alerted.add(key)
+                self._alert(lt, "approach", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} in {d:.1f} km")
+
+    # ─── real GPS ─────────────────────────────────────────────────────
+
+    def ingest_fix(self, truck_id: str, raw: dict, now: float | None = None) -> dict:
+        """One GPS fix from a phone. Moves the truck, raises alerts, reroutes if it left the route.
+
+        ``now`` is the server's clock; tests and trace replay pass the fix's own time.
+        """
+        now = time.time() if now is None else now
+        with self.lock:
+            lt = self.trucks[truck_id]
+            fix = livegps.Fix.from_dict(raw)
+            lt.source = "gps"
+            active = lt.status in ("driving", "paused", "held") and lt.route is not None
+            d = livegps.step(lt.gps, lt.route if active else None, lt.km, fix, now)
+            out = {"accepted": d.accepted, "reason": d.reason, "gps": d.status, "rerouted": False}
+            if not d.accepted:
+                return out
+            lt.live = {"lat": d.lat if d.lat is not None else fix.lat, "lng": d.lng if d.lng is not None else fix.lng,
+                       "raw_lat": fix.lat, "raw_lng": fix.lng, "ts": fix.ts, "recv": now, "acc": fix.acc,
+                       "speed": fix.speed if fix.speed is not None else lt.gps.speed_ms, "bearing": fix.bearing}
+            if lt.status == "idle":
+                self._follow_position(lt, fix)
+            if active:
+                if d.reroute_from is not None:
+                    summary = self.reroute(truck_id, reason="off_route", origin_override=(d.reroute_from, d.heading))
+                    out["rerouted"] = bool(summary.get("ok"))
+                    out["reroute"] = summary
+                    if summary.get("ok"):
+                        lt.gps.status = "on_route"
+                elif d.km is not None:
+                    lt.km = d.km
+                    for r, dist in self.blocking_ahead(truck_id):
+                        self._alert_blocked(lt, r, dist)
+                    self._alert_approach(lt)
+                    if d.arrived and lt.status != "arrived":
+                        self._finish(lt)
+                if lt.trip_id:
+                    self.db.execute(
+                        "INSERT INTO gps_points (truck_id, trip_id, ts, lat, lng, acc, speed, bearing, km, status) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (truck_id, lt.trip_id, fix.ts, fix.lat, fix.lng, fix.acc, lt.live["speed"], fix.bearing, round(lt.km, 3), lt.gps.status),
+                    )
+            out.update({"km": round(lt.km, 2), "remaining_km": round((lt.route.km - lt.km) if lt.route else 0.0, 1), "lateral_m": d.lateral_m})
+            return out
+
+    def _follow_position(self, lt: LiveTruck, fix: livegps.Fix) -> None:
+        """Before a trip starts the route should begin where the truck actually is."""
+        here = (fix.lat, fix.lng)
+        if lt.planned_from is not None and geo.haversine_km(lt.planned_from, here) < 0.15:
+            return
+        anchor = roadnet.nearest(fix.lat, fix.lng, 1.0)
+        if anchor is None:
+            return
+        lt.origin = Place("Current location", fix.lat, fix.lng, source="gps")
+        lt.origin_anchor = anchor
+        lt.planned_from = here
+        if lt.dest_anchor is not None:
+            lt.route = self.plan(lt.truck.id)
+            lt.km = 0.0
 
     def tick(self, dt: float) -> None:
         with self.lock:
             for lt in self.trucks.values():
-                if lt.status != "driving" or lt.route is None:
+                if lt.source == "gps" or lt.status != "driving" or lt.route is None:
                     continue
                 speed = self._speed_at(lt)
                 step = speed * dt * self.sim_factor / 3600.0
                 # Hold short of anything this truck cannot pass.
                 for r, d in self.blocking_ahead(lt.truck.id):
-                    key = f"blocked:{r.id}"
-                    if key not in lt.alerted:
-                        lt.alerted.add(key)
-                        self._alert(lt, "blocked", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} ahead blocks this truck")
-                        lt.warnings += 1
-                        self.log(lt.truck.id, "restriction_alert", {"restriction": r.id, "km_ahead": round(d, 1)})
+                    self._alert_blocked(lt, r, d)
                     if d - step < 0.4:
                         step = max(0.0, d - 0.4)
                         if lt.status != "held":
                             lt.status = "held"
                             self._alert(lt, "held", r.id, "stopped before a restriction this truck cannot pass")
-                for r, d in self.restrictions_on_route(lt.truck.id):
-                    key = f"approach:{r.id}"
-                    if r.reported_by == lt.truck.id:
-                        continue
-                    if not r.blocks(lt.truck) and d <= APPROACH_KM and key not in lt.alerted:
-                        lt.alerted.add(key)
-                        self._alert(lt, "approach", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} in {d:.1f} km")
+                self._alert_approach(lt)
                 lt.km = min(lt.route.km, lt.km + step)
                 if lt.km >= lt.route.km - 1e-6:
                     self._finish(lt)
@@ -442,7 +652,7 @@ class Store:
     def _finish(self, lt: LiveTruck) -> None:
         lt.status = "arrived"
         lt.trip_km += lt.km
-        self._alert(lt, "arrived", None, "arrived at Manesar")
+        self._alert(lt, "arrived", None, f"arrived at {lt.dest.name if lt.dest else 'the destination'}")
         if lt.trip_id:
             self.db.execute(
                 "UPDATE trips SET ended=?, km=?, warnings=?, roads=?, status='done' WHERE id=?",
@@ -549,6 +759,7 @@ class Store:
                 "driver": t.driver,
                 "height_m": t.height_m,
                 "gvw_t": t.gvw_t,
+                "axle_t": t.axle_t,
                 "lang": t.lang,
                 "status": lt.status,
                 "lat": lat,
@@ -556,9 +767,30 @@ class Store:
                 "km": round(lt.km, 2),
                 "remaining_km": round(remaining, 1),
                 "route": lt.route.as_dict() if lt.route else None,
-                "alerts": [a.__dict__ for a in lt.alerts if a.seq > after_alert],
+                "origin": lt.origin.as_dict() if lt.origin else None,
+                "destination": lt.dest.as_dict() if lt.dest else None,
+                "gps": self._gps_view(lt),
+                "alerts": [{**a.__dict__, "age_ms": int((time.time() - a.ts) * 1000)} for a in lt.alerts if a.seq > after_alert],
                 "last_reroute": lt.last_reroute,
             }
+
+    def _gps_view(self, lt: LiveTruck) -> dict:
+        """What the pages need to say about the phone's signal. Honest: 'simulated' when no phone is connected."""
+        if lt.source != "gps" or lt.live is None:
+            return {"source": "sim", "status": "simulated"}
+        age = max(0.0, time.time() - lt.live["recv"])
+        status = lt.gps.status
+        if age > 10.0:
+            status = "stale"
+        return {
+            "source": "gps",
+            "status": status,
+            "age_s": round(age, 1),
+            "acc_m": None if lt.live["acc"] is None else round(lt.live["acc"]),
+            "speed_kmh": round((lt.live["speed"] or 0.0) * 3.6),
+            "fixes": lt.gps.fixes,
+            "rejected": lt.gps.rejected,
+        }
 
     def _nav(self, lt: LiveTruck) -> dict:
         """What a driver needs at a glance: the road they are on, the next change of road,
@@ -591,10 +823,28 @@ class Store:
             )
         return out
 
+    OSM_PIN_KM = 2.0
+    OSM_PIN_CAP = 250
+
+    def _visible(self, r: Restriction, routes: list[Route]) -> bool:
+        """Driver and sample reports always show. A real road network carries thousands of
+        OpenStreetMap items, so those show only near a truck's route (or when there are few)."""
+        if r.source != "osm":
+            return True
+        return any(geo.km_along(rt, r.lat, r.lng, self.OSM_PIN_KM) is not None for rt in routes)
+
     def snapshot(self) -> dict:
         with self.lock:
+            routes = [lt.route for lt in self.trucks.values() if lt.route]
+            active = [r for r in self.restrictions.values() if r.active]
+            osm_total = sum(1 for r in active if r.source == "osm")
+            shown = [r for r in active if self._visible(r, routes)] if osm_total > 60 else active
+            osm_shown = [r for r in shown if r.source == "osm"][: self.OSM_PIN_CAP]
+            shown = [r for r in shown if r.source != "osm"] + osm_shown
             return {
                 "trucks": {tid: self.truck_view(tid, after_alert=10**9) for tid in self.trucks},
-                "restrictions": [r.as_dict() for r in self.restrictions.values() if r.active],
+                "restrictions": [r.as_dict() for r in shown],
                 "sim_factor": self.sim_factor,
+                "dataset": geo.DATASET,
+                "osm_pins": {"shown": len(osm_shown), "total": osm_total},
             }

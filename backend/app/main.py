@@ -17,7 +17,9 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
+import json
 import os
 import time
 import uuid
@@ -25,16 +27,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, WebSocket
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
+from fastapi import Body, FastAPI, HTTPException, Query, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketDisconnect
 
 from voqalize.sdk import SessionRejected, run_session, serve
 
-from . import geo
+from . import geo, places
 from .actions import action_json
 from . import llm
 from .brain import CoPilotBrain
@@ -44,17 +47,35 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
 _chats: dict[str, tuple[CoPilot, float]] = {}
 
 
+# ─── alert delivery: push to the page, and measure how long it takes ────────
+_subscribers: dict[str, set[asyncio.Queue]] = {}
+_loop: asyncio.AbstractEventLoop | None = None
+# One record per alert the page acted on: where each millisecond went.
+_alert_metrics: collections.deque = collections.deque(maxlen=500)
+
+
+def _push_alert(truck_id: str, alert: dict) -> None:
+    """Runs in whichever thread raised the alert; hands it to the event loop."""
+    if _loop is None:
+        return
+    for q in list(_subscribers.get(truck_id, ())):
+        _loop.call_soon_threadsafe(q.put_nowait, alert)
+
+
+store.alert_hook = _push_alert
+
+
 async def _sim_loop() -> None:
     last = time.monotonic()
     while True:
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.25)
         now = time.monotonic()
         store.tick(now - last)
         last = now
@@ -76,6 +97,8 @@ async def _cortex() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    global _loop
+    _loop = asyncio.get_running_loop()
     tasks = [asyncio.create_task(_sim_loop())]
     if os.environ.get("VOQALIZE_CORTEX_URL") and os.environ.get("VOQALIZE_AGENT_SECRET"):
         tasks.append(asyncio.create_task(_cortex()))
@@ -87,6 +110,15 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Highway Saathi", lifespan=lifespan)
+
+# The Android app serves its pages from https://localhost inside the WebView and calls this
+# server from there, so those origins must be allowed. Nothing else is.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^(https?|capacitor)://localhost(:\d+)?$",
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 
 
 @app.middleware("http")
@@ -134,7 +166,13 @@ async def graph() -> dict:
 @app.get("/api/state")
 async def state(truck: str | None = None, after: int = 0) -> dict:
     snap = store.snapshot()
-    out = {"trucks": snap["trucks"], "restrictions": snap["restrictions"], "sim_factor": snap["sim_factor"]}
+    out = {
+        "trucks": snap["trucks"],
+        "restrictions": snap["restrictions"],
+        "sim_factor": snap["sim_factor"],
+        "dataset": snap["dataset"],
+        "osm_pins": snap["osm_pins"],
+    }
     if truck:
         if truck not in store.trucks:
             raise HTTPException(404, "unknown truck")
@@ -142,9 +180,173 @@ async def state(truck: str | None = None, after: int = 0) -> dict:
     return out
 
 
+def _sse(event: str, data: dict) -> str:
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+@app.get("/api/stream")
+async def stream(truck: str, after: int = 0) -> StreamingResponse:
+    """Server-sent events: each alert is pushed the moment it is raised.
+
+    The page keeps polling /api/state as a backup, and de-duplicates by alert number,
+    so a dropped stream costs at most a second, never an alert.
+    """
+    _truck(truck)
+    q: asyncio.Queue = asyncio.Queue()
+    _subscribers.setdefault(truck, set()).add(q)
+
+    async def gen():
+        try:
+            yield "retry: 1000\n\n"
+            # Anything raised while the page was reconnecting (only recent ones matter).
+            for a in store.truck_view(truck, after_alert=after)["alerts"]:
+                if a["age_ms"] < 60_000:
+                    yield _sse("alert", a)
+            while True:
+                try:
+                    a = await asyncio.wait_for(q.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield _sse("alert", {**a, "age_ms": int((time.time() - a["ts"]) * 1000)})
+        finally:
+            _subscribers.get(truck, set()).discard(q)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+    )
+
+
+class AlertMetric(BaseModel):
+    seq: int
+    type: str
+    channel: str  # sse | poll
+    path: str  # voice | text | local | skipped
+    age_ms: int  # alert raised -> page was told (server clock)
+    queue_ms: int = 0  # page was told -> page asked the co-pilot (waiting for a quiet moment)
+    reply_ms: int | None = None  # asked the co-pilot -> first words came back
+    ok: bool = True
+    note: str = ""
+
+
+@app.post("/api/alert-metrics")
+async def alert_metrics(m: AlertMetric) -> dict:
+    row = m.model_dump()
+    row["total_ms"] = m.age_ms + m.queue_ms + (m.reply_ms or 0)
+    row["at"] = time.time()
+    _alert_metrics.append(row)
+    return {"ok": True}
+
+
+def _pct(vals: list[int], p: float) -> int | None:
+    if not vals:
+        return None
+    vals = sorted(vals)
+    return vals[min(len(vals) - 1, int(round(p * (len(vals) - 1))))]
+
+
+@app.get("/api/alert-stats")
+async def alert_stats() -> dict:
+    rows = list(_alert_metrics)
+    done = [r for r in rows if r["ok"] and r["reply_ms"] is not None]
+
+    def summary(sel: list[dict], key: str) -> dict:
+        v = [r[key] for r in sel if r.get(key) is not None]
+        return {"n": len(v), "p50": _pct(v, 0.5), "p95": _pct(v, 0.95), "max": max(v) if v else None}
+
+    return {
+        "alerts": len(rows),
+        "spoken": len(done),
+        "failed": sum(1 for r in rows if not r["ok"]),
+        "skipped_stale": sum(1 for r in rows if r["path"] == "skipped"),
+        "raised_to_page_ms": summary(rows, "age_ms"),
+        "waiting_for_quiet_ms": summary(rows, "queue_ms"),
+        "ask_to_first_words_ms": summary(done, "reply_ms"),
+        "raised_to_first_words_ms": summary(done, "total_ms"),
+        "by_channel": {c: sum(1 for r in rows if r["channel"] == c) for c in ("sse", "poll")},
+        "by_path": {p: sum(1 for r in rows if r["path"] == p) for p in ("voice", "text", "local", "skipped")},
+        "note": "Clocks: age_ms uses the server clock; the other stages use the page clock. Network time between them is not counted.",
+    }
+
+
+# ─── phone test: do real GPS fixes reach the server, and how fast? ──────────
+_spike_fixes: collections.deque = collections.deque(maxlen=2000)
+
+
+class SpikeFix(BaseModel):
+    lat: float
+    lng: float
+    acc: float | None = None
+    speed: float | None = None
+    bearing: float | None = None
+    t: int | None = None  # when the phone's GPS made the fix (ms since 1970, phone clock)
+    sent: int | None = None  # when the app sent it (phone clock)
+
+
+@app.post("/api/spike/fix")
+async def spike_fix(f: SpikeFix) -> dict:
+    row = f.model_dump()
+    row["got"] = int(time.time() * 1000)
+    _spike_fixes.append(row)
+    return {"ok": True}
+
+
+@app.get("/api/spike/fixes")
+async def spike_fixes(limit: int = 50) -> dict:
+    rows = list(_spike_fixes)
+    gaps = [b["got"] - a["got"] for a, b in zip(rows, rows[1:])]
+    # Phone and server clocks differ, so only gaps between arrivals are trustworthy here.
+    return {
+        "count": len(rows),
+        "longest_gap_between_arrivals_ms": max(gaps) if gaps else None,
+        "last": rows[-limit:],
+    }
+
+
 @app.get("/api/fleet")
 async def fleet(days: int = 7) -> dict:
     return {**store.fleet_stats(days), "events": store.recent_events(25)}
+
+
+# ─── destinations ─────────────────────────────────────────────────────────
+
+
+@app.get("/api/places")
+def places_search(q: str = "", lang: str = "en", truck: str | None = None, limit: int = 6) -> dict:
+    """Search for a destination by name. Built-in places first, then OpenStreetMap."""
+    near = None
+    if truck and truck in store.trucks:
+        near = store.trucks[truck].position()
+    if not q.strip():
+        return {"places": [p.as_dict(lang) for p in places.suggest(near, min(limit, 10))], "suggested": True}
+    found = places.search(q.strip(), lang, min(limit, 10), near)
+    return {"places": [p.as_dict(lang) for p in found]}
+
+
+class DestinationBody(BaseModel):
+    q: str | None = None  # a name to look up, or
+    name: str | None = None  # a place the page already has
+    lat: float | None = None
+    lng: float | None = None
+    lang: str = "en"
+
+
+@app.post("/api/trucks/{truck_id}/destination")
+def set_destination(truck_id: str, body: DestinationBody) -> dict:
+    """Send a truck to a new destination, before a trip, during one, or after arriving."""
+    _truck(truck_id)
+    if body.lat is not None and body.lng is not None:
+        place = places.Place(body.name or "Chosen place", body.lat, body.lng)
+    elif body.q:
+        place = places.best(body.q.strip(), body.lang, store.trucks[truck_id].position())
+        if place is None:
+            raise HTTPException(404, "no such place")
+    else:
+        raise HTTPException(422, "give a place name (q) or coordinates")
+    result = store.set_destination(truck_id, place)
+    return {"result": result, "truck": store.truck_view(truck_id, after_alert=10**9)}
 
 
 # ─── shared hazard knowledge: retrieval and votes ───────────────────────
@@ -177,6 +379,34 @@ class PauseBody(BaseModel):
     paused: bool
 
 
+class FixBody(BaseModel):
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    t: int | None = None  # the phone's GPS time, milliseconds since 1970
+    acc: float | None = None  # metres
+    speed: float | None = None  # metres per second
+    bearing: float | None = None  # degrees
+
+
+@app.post("/api/trucks/{truck_id}/fix")
+def post_fix(truck_id: str, body: FixBody) -> dict:
+    """One GPS fix from a phone. Moves the truck, raises alerts, reroutes if it left the route."""
+    _truck(truck_id)
+    return store.ingest_fix(truck_id, body.model_dump())
+
+
+@app.post("/api/trucks/{truck_id}/fixes")
+def post_fixes(truck_id: str, body: list[FixBody] = Body(max_length=600)) -> dict:
+    """Fixes the phone saved while it had no signal, oldest first. Each is processed in order."""
+    _truck(truck_id)
+    last: dict = {}
+    n_ok = 0
+    for f in sorted(body, key=lambda x: x.t or 0):
+        last = store.ingest_fix(truck_id, f.model_dump())
+        n_ok += 1 if last.get("accepted") else 0
+    return {"received": len(body), "accepted": n_ok, "last": last}
+
+
 @app.post("/api/trucks/{truck_id}/start")
 async def start(truck_id: str) -> dict:
     _truck(truck_id)
@@ -195,6 +425,7 @@ async def pause(truck_id: str, body: PauseBody) -> dict:
 async def reset() -> dict:
     store.reset_reports()
     _chats.clear()
+    _alert_metrics.clear()
     return {"ok": True}
 
 
@@ -235,7 +466,7 @@ async def chat(body: ChatBody) -> dict:
         _chats[key] = (CoPilot(store, body.role, body.truck_id, body.lang), now)
     cp, _ = _chats[key]
     _chats[key] = (cp, now)
-    reply = cp.greet() if body.greet else cp.handle(body.text)
+    reply = cp.greet() if body.greet else await asyncio.to_thread(cp.handle, body.text)
     if reply.intent == "fallback" and llm.enabled():
         said = await llm.answer(body.text, reply.lang, cp.role, cp.truck_id)
         if said:
@@ -332,7 +563,14 @@ async def brain_socket(websocket: WebSocket, session_id: str = Query(...)) -> No
 
 @app.get("/healthz")
 async def healthz() -> dict:
-    return {"ok": True, "version": VERSION, "id": uuid.uuid4().hex[:4]}
+    return {
+        "ok": True,
+        "version": VERSION,
+        "id": uuid.uuid4().hex[:4],
+        "roads": geo.DATASET,
+        "roads_meta": {k: geo.DATASET_META.get(k) for k in ("source", "fetched", "regions", "edges")} if geo.DATASET != "demo" else {},
+        "trucks": sorted(geo.TRUCKS),
+    }
 
 
 @app.get("/favicon.ico")

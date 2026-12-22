@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Highway Saathi · voice co-pilot for Indian truck drivers</title>
   <link rel="icon" href="/static/favicon.svg" />
-  <link rel="stylesheet" href="/static/style.css?v=3" />
+  <link rel="stylesheet" href="/static/style.css?v=5" />
 </head>
 <body>
 <main class="landing">
   <div class="brand"><img class="logo" src="/static/favicon.svg" alt="" /> Highway Saathi</div>
   <h1>A voice co-pilot for India's truck drivers</h1>
   <p class="lede">
-    Drivers talk to Saathi in Hindi, Tamil or English. It keeps a tall or heavy truck off roads it can't pass,
+    Drivers talk to Saathi in Hindi, Tamil, Kannada or English. It keeps a tall or heavy truck off roads it can't pass,
     warns about lane drift, and turns a spoken hazard report ("यहाँ साढ़े तीन मीटर का पुल है") into a pin
     every other driver sees, rerouting the trucks it affects. Fleet managers ask the same agent about trips,
     distance, diesel and warnings by voice. Built on Voqalize in-app agents.
@@ -23,6 +23,7 @@
     <a class="card" href="/driver?truck=T1"><h3><span class="swatch" style="background:var(--truck-1)"></span>T1 · Gurpreet</h3><div class="muted">HR 55 · 4.2 m tall, 31 t · Hindi</div></a>
     <a class="card" href="/driver?truck=T2"><h3><span class="swatch" style="background:var(--truck-2)"></span>T2 · Ramesh</h3><div class="muted">DL 1L · 3.4 m tall, 16 t · Hindi</div></a>
     <a class="card" href="/driver?truck=T3"><h3><span class="swatch" style="background:var(--truck-3)"></span>T3 · Murugan</h3><div class="muted">TN 09 · 3.6 m tall, 19 t · Tamil</div></a>
+    <a class="card" id="t4card" href="/driver?truck=T4" style="display:none"><h3><span class="swatch" style="background:#b45fd3"></span>T4 · Manjunath</h3><div class="muted">KA 01 · 3.8 m tall, 21 t · Kannada · Bengaluru (needs the real road data)</div></a>
   </div>
 
   <h2 style="margin-top:28px">Company view <span class="muted small">for the fleet manager</span></h2>
@@ -42,11 +43,22 @@
     <h2>What is real and what is simulated</h2>
     <ul>
       <li>The voice, language detection and turn-taking are Voqalize. The co-pilot's replies come from deterministic rules, not a language model, so safety decisions are repeatable.</li>
-      <li>The road network is a hand-traced, simplified Delhi NCR corridor (14 junctions, 17 roads) with a real truck-aware router over it. It is not survey data.</li>
+      <li id="roadnote">The road network is a hand-traced, simplified Delhi NCR corridor (14 junctions, 17 roads) with a real truck-aware router over it. It is not survey data. Run tools/fetch_osm.py to switch to real OpenStreetMap roads for Delhi NCR and Bengaluru.</li>
       <li>The four preloaded restrictions are illustrative samples, not verified on the ground.</li>
       <li>Truck movement, lane drift and the week of past trips are simulated. Diesel is an estimate from assumed mileage and price.</li>
     </ul>
   </div>
 </main>
+<script>
+  // Show only the trucks and the honesty note that match the road data the server loaded.
+  fetch("/healthz").then(function (r) { return r.json(); }).then(function (h) {
+    if (h.trucks.indexOf("T4") >= 0) document.getElementById("t4card").style.display = "";
+    var el = document.getElementById("roadnote");
+    if (!el) return;
+    if (h.roads === "osm") {
+      el.textContent = "The roads are real OpenStreetMap data (downloaded " + ((h.roads_meta && h.roads_meta.fetched) || "earlier") + "), cached on the server. Truck rules come from OpenStreetMap tags plus driver reports. OpenStreetMap has few height and weight tags in India, so many restrictions only appear once a driver reports them.";
+    }
+  }).catch(function () {});
+</script>
 </body>
 </html>

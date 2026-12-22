@@ -14,9 +14,13 @@ from __future__ import annotations
 
 import heapq
 import math
+import os
+import re
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 EARTH_KM = 6371.0
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -51,12 +55,25 @@ class Edge:
     speed_kmh: float
     # Intermediate shape points between node a and node b (exclusive).
     via: tuple[tuple[float, float], ...] = ()
+    # Extra detail that real (OpenStreetMap) roads carry. The hand-drawn demo roads leave these at defaults.
+    hw: str = ""  # OSM highway class: motorway, trunk, primary, ...
+    length_km: float = 0.0
+    oneway: int = 0  # 1: only from a to b, -1: only from b to a, 0: both ways
+    toll: bool = False
+    surface: str = ""
+    lanes: int = 0
+    bridge: bool = False
+    tunnel: bool = False
+    hgv_destination: bool = False  # signed "trucks for local delivery only"
+    ref: str = ""
 
     def points(self, nodes: dict[str, Node], forward: bool = True) -> list[tuple[float, float]]:
         pts = [nodes[self.a].pos, *self.via, nodes[self.b].pos]
         return pts if forward else list(reversed(pts))
 
     def km(self, nodes: dict[str, Node]) -> float:
+        if self.length_km > 0:
+            return self.length_km
         return polyline_km(self.points(nodes))
 
 
@@ -116,14 +133,17 @@ class Truck:
     gvw_t: float
     mileage_kmpl: float
     lang: str = "hi"
+    axle_t: float = 8.0  # heaviest axle in tonnes (an estimate for the demo trucks)
+    home: str = "NCR"  # which city region the truck is based in
 
 
 TRUCKS: dict[str, Truck] = {
     t.id: t
     for t in [
-        Truck("T1", "HR 55 AK 4821", "Gurpreet Singh", 4.2, 31.0, 3.4, "hi"),
-        Truck("T2", "DL 1L AB 2290", "Ramesh Yadav", 3.4, 16.0, 5.2, "hi"),
-        Truck("T3", "TN 09 BX 7712", "Murugan K", 3.6, 19.0, 4.6, "ta"),
+        Truck("T1", "HR 55 AK 4821", "Gurpreet Singh", 4.2, 31.0, 3.4, "hi", axle_t=10.0),
+        Truck("T2", "DL 1L AB 2290", "Ramesh Yadav", 3.4, 16.0, 5.2, "hi", axle_t=7.0),
+        Truck("T3", "TN 09 BX 7712", "Murugan K", 3.6, 19.0, 4.6, "ta", axle_t=8.0),
+        Truck("T4", "KA 01 AC 5530", "Manjunath G", 3.8, 21.0, 4.4, "kn", axle_t=8.5, home="BLR"),
     ]
 }
 
@@ -148,18 +168,36 @@ class Restriction:
     confirms: int = 1
     disputes: int = 0
     last_confirmed: float = 0.0
+    window: str = ""  # a daily no-trucks window such as "06:00-22:00" (OSM hgv:conditional)
 
     @property
     def active(self) -> bool:
         return self.disputes <= self.confirms
 
-    def blocks(self, truck: Truck) -> bool:
+    def in_window(self, now=None) -> bool:
+        """True when ``now`` (default: the current time in India) falls inside the daily window."""
+        if not self.window:
+            return False
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})", self.window)
+        if not m:
+            return False
+        t = now or datetime.now(IST)
+        cur = t.hour * 60 + t.minute
+        a = int(m.group(1)) * 60 + int(m.group(2))
+        b = int(m.group(3)) * 60 + int(m.group(4))
+        return a <= cur < b if a <= b else (cur >= a or cur < b)
+
+    def blocks(self, truck: Truck, now=None) -> bool:
         if not self.active:
             return False
         if self.kind == "low_clearance" and self.value is not None:
             return self.value < truck.height_m + 0.1
         if self.kind == "weight_limit" and self.value is not None:
             return self.value < truck.gvw_t
+        if self.kind == "axle_limit" and self.value is not None:
+            return self.value < truck.axle_t
+        if self.kind == "timed_ban":
+            return self.in_window(now)
         return self.kind in ("road_closed", "no_entry")
 
     def as_dict(self) -> dict:
@@ -179,6 +217,7 @@ class Restriction:
             "disputes": self.disputes,
             "last_confirmed": self.last_confirmed or self.created_at,
             "active": self.active,
+            "window": self.window,
         }
 
 
@@ -195,19 +234,50 @@ class Route:
     cum_km: list[float] = field(default_factory=list)
     spans: list[tuple[str, float, float]] = field(default_factory=list)
     hours: float = 0.0
+    toll_km: float = 0.0
+    zones: list[dict] = field(default_factory=list)  # city truck rules this route still passes through
 
     @property
     def km(self) -> float:
         return self.cum_km[-1] if self.cum_km else 0.0
 
+    GENERIC = ("Road", "Highway", "Expressway", "Main road", "Local road")
+
+    def _road_km(self) -> list[tuple[str, float]]:
+        """Road labels in travel order with the km driven on each (consecutive pieces merged)."""
+        out: list[list] = []
+        for eid, k0, k1 in self.spans:
+            r = EDGES[eid].road
+            if out and out[-1][0] == r:
+                out[-1][1] += k1 - k0
+            else:
+                out.append([r, k1 - k0])
+        return [(r, k) for r, k in out]
+
     @property
     def roads(self) -> list[str]:
+        """The roads this route follows, in order. On real data, unnamed pieces and tiny
+        links are left out so the list reads like a driver would say it."""
+        legs = self._road_km()
+        named = [(r, k) for r, k in legs if r not in self.GENERIC]
+        legs = named or legs
+        if self.km > 5:
+            kept = [(r, k) for r, k in legs if k >= 0.3]
+            legs = kept or legs
         out: list[str] = []
-        for eid, _, _ in self.spans:
-            r = EDGES[eid].road
+        for r, _ in legs:
             if not out or out[-1] != r:
                 out.append(r)
         return out
+
+    @property
+    def roads_by_km(self) -> list[str]:
+        """The same roads, longest stretch first: the ones worth naming out loud."""
+        tot: dict[str, float] = {}
+        for r, k in self._road_km():
+            tot[r] = tot.get(r, 0.0) + k
+        keep = set(self.roads)
+        return [r for r, _ in sorted(tot.items(), key=lambda x: -x[1]) if r in keep]
 
     def position_at(self, km: float) -> tuple[float, float]:
         if not self.points:
@@ -228,7 +298,14 @@ class Route:
         return self.spans[-1] if self.spans else None
 
     def uses_edge(self, edge_id: str, after_km: float = 0.0) -> bool:
-        return any(eid == edge_id and k1 > after_km for eid, _, k1 in self.spans)
+        ends = self.__dict__.get("_edge_end")
+        if ends is None or ends[0] != len(self.spans):
+            by: dict[str, float] = {}
+            for eid, _, k1 in self.spans:
+                by[eid] = max(by.get(eid, 0.0), k1)
+            ends = (len(self.spans), by)
+            self.__dict__["_edge_end"] = ends
+        return ends[1].get(edge_id, -1.0) > after_km
 
     def as_dict(self) -> dict:
         return {
@@ -236,6 +313,8 @@ class Route:
             "km": round(self.km, 2),
             "hours": round(self.hours, 3),
             "roads": self.roads,
+            "toll_km": round(self.toll_km, 1),
+            "zones": self.zones,
         }
 
 
@@ -270,8 +349,8 @@ def shortest_route(
     return None if steps is None else build_route(steps)
 
 
-def blocked_edges(truck: Truck, restrictions: list[Restriction]) -> set[str]:
-    return {r.edge_id for r in restrictions if r.edge_id and r.blocks(truck)}
+def blocked_edges(truck: Truck, restrictions, now=None) -> set[str]:
+    return {r.edge_id for r in restrictions if r.edge_id and r.blocks(truck, now)}
 
 
 def shortest_steps(
@@ -332,34 +411,34 @@ def _point_segment_km(p: tuple[float, float], a: tuple[float, float], b: tuple[f
 
 
 def nearest_edge(lat: float, lng: float, max_km: float = 1.5) -> str | None:
-    """The edge a reported location lies on, or None if it is off the demo network."""
-    best: tuple[float, str] | None = None
-    for e in EDGES.values():
-        pts = e.points(NODES)
-        for i in range(len(pts) - 1):
-            d, _ = _point_segment_km((lat, lng), pts[i], pts[i + 1])
-            if best is None or d < best[0]:
-                best = (d, e.id)
-    if best and best[0] <= max_km:
-        return best[1]
-    return None
+    """The edge a reported location lies on, or None if it is off the road network."""
+    from . import roadnet
+
+    a = roadnet.nearest(lat, lng, max_km)
+    return a.edge_id if a else None
 
 
-def km_along(route: Route, lat: float, lng: float) -> float | None:
-    """Distance along the route of the point closest to (lat, lng), if within 1.5 km."""
+def km_along(route: Route, lat: float, lng: float, within_km: float = 1.5) -> float | None:
+    """Distance along the route of the point closest to (lat, lng), if within ``within_km``."""
     best: tuple[float, float] | None = None
     for i in range(len(route.points) - 1):
         d, f = _point_segment_km((lat, lng), route.points[i], route.points[i + 1])
         k = route.cum_km[i] + f * (route.cum_km[i + 1] - route.cum_km[i])
         if best is None or d < best[0]:
             best = (d, k)
-    if best and best[0] <= 1.5:
+    if best and best[0] <= within_km:
         return best[1]
     return None
 
 
 def graph_geojson() -> dict:
+    """The hand-drawn demo network is small enough to draw whole. A real road graph is not:
+    the page then gets only a summary and draws the route and the pins."""
+    if DATASET != "demo":
+        return {"dataset": DATASET, "meta": DATASET_META, "nodes": [], "edges": []}
     return {
+        "dataset": "demo",
+        "meta": {},
         "nodes": [{"id": n.id, "name": n.name, "lat": n.lat, "lng": n.lng} for n in NODES.values()],
         "edges": [
             {
@@ -371,3 +450,107 @@ def graph_geojson() -> dict:
             for e in EDGES.values()
         ],
     }
+
+
+# ─── which road network is active ────────────────────────────────────────────
+
+DATASET = "demo"  # "demo" (hand-drawn) or "osm" (real roads from OpenStreetMap)
+DATASET_META: dict = {}
+OSM_RESTRICTIONS: list = []
+ZONES = None  # {edge_id: [rule, ...]} built on first use; see roadnet.zones()
+PROFILES: dict = {}
+INDEX = None
+ADJ = None
+
+DEMO_NODES = dict(NODES)
+DEMO_EDGES = dict(EDGES)
+ALL_TRUCKS = dict(TRUCKS)
+
+# Cities where the demo trucks start and where they are going by default: (name, lat, lng).
+CITY_BOX = {
+    "NCR": (27.9, 76.4, 29.2, 77.9),
+    "BLR": (12.6, 77.2, 13.4, 78.0),
+}
+DEFAULT_TRIPS = {
+    "T1": (("Kundli border", 28.8780, 77.1180), ("Manesar", 28.3570, 76.9380)),
+    "T2": (("Kundli border", 28.8780, 77.1180), ("Manesar", 28.3570, 76.9380)),
+    "T3": (("Kundli border", 28.8780, 77.1180), ("Manesar", 28.3570, 76.9380)),
+    "T4": (("Peenya Industrial Area", 13.0285, 77.5197), ("Hosur", 12.7409, 77.8253)),
+}
+
+
+def reset_caches() -> None:
+    global PROFILES, INDEX, ADJ, ZONES
+    ZONES = None
+    PROFILES = {}
+    INDEX = None
+    ADJ = None
+    _sync_trucks()
+
+
+def covers(region: str) -> bool:
+    """Does the active road network reach this city region?"""
+    if DATASET == "demo":
+        return region == "NCR"
+    s, w, n, e = CITY_BOX[region]
+    return any(s <= nd.lat <= n and w <= nd.lng <= e for nd in list(NODES.values())[:: max(1, len(NODES) // 4000)])
+
+
+def _sync_trucks() -> None:
+    TRUCKS.clear()
+    for tid, t in ALL_TRUCKS.items():
+        if covers(t.home):
+            TRUCKS[tid] = t
+
+
+def use_demo() -> None:
+    """Switch back to the small hand-drawn network."""
+    global DATASET, DATASET_META
+    NODES.clear()
+    NODES.update(DEMO_NODES)
+    EDGES.clear()
+    EDGES.update(DEMO_EDGES)
+    DATASET, DATASET_META = "demo", {}
+    OSM_RESTRICTIONS.clear()
+    reset_caches()
+
+
+def use_file(path: str) -> dict:
+    """Make a saved OpenStreetMap graph the active network. Returns the loaded graph dict."""
+    from . import roadnet
+
+    graph = roadnet.load_graph(path)
+    roadnet.install(graph)
+    return graph
+
+
+def default_roads_file() -> str | None:
+    env = os.environ.get("ROADS_FILE")
+    if env == "demo":
+        return None
+    if env:
+        return env
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for name in ("roads.json.gz", "roads.json"):
+        p = os.path.join(here, "data", name)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def plan_route(origin, dest, truck: Truck, restrictions, heading: str | None = None, avoid: set[str] | None = None, now=None):
+    from . import roadnet
+
+    return roadnet.plan(origin, dest, truck, restrictions, heading=heading, avoid=avoid, now=now)
+
+
+_sync_trucks()
+_autoload = default_roads_file()
+if _autoload:
+    try:
+        use_file(_autoload)
+    except Exception as exc:  # a broken data file must not stop the app: fall back to the demo roads
+        import logging
+
+        logging.getLogger("saathi").warning("could not load road data %s: %s; using the demo network", _autoload, exc)
+        use_demo()

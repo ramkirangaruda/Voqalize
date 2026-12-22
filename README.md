@@ -4,10 +4,15 @@ A voice-first co-pilot for Indian truck drivers, plus a fleet desk the manager c
 talk to. Built with [Voqalize](https://voqalize.com) in-app agents for the Voqalize
 Buildathon.
 
-Drivers speak Hindi, Tamil or English. Saathi:
+Drivers speak Hindi, Tamil, Kannada or English. Saathi:
 
-- **Keeps a truck off roads it cannot pass.** It knows each truck's height and
-  weight and routes around low underpasses, weight limits and closed roads.
+- **Takes a truck to any destination, and re-plans when the destination changes.**
+  The driver types or says a place ("take me to Hosur", "जयपुर जाना है",
+  "ಮೈಸೂರಿಗೆ ಹೋಗು"), even half-way through a trip, and the route is rebuilt from where
+  the truck is.
+- **Keeps a truck off roads it cannot pass.** It knows each truck's height, weight
+  and axle load and routes around low underpasses, weight limits, truck bans and
+  closed roads, using real OpenStreetMap roads (see below).
 - **Turns a spoken hazard report into a shared pin.** "यहाँ साढ़े तीन मीटर का पुल
   है" becomes a structured restriction at the truck's location, read back for a
   yes, saved once, and shown on every driver's map.
@@ -46,6 +51,73 @@ read replies aloud. Set the keys below for real voice calls.
 
 "Reset demo" on the fleet desk clears driver reports and sends every truck back
 to Kundli.
+
+## Real roads, any destination
+
+Out of the box the app runs on a small hand-drawn Delhi NCR network so it works with no
+downloads. For real roads, build the road file once (it needs the internet only for this
+step) and the app uses it from then on, offline:
+
+```bash
+python tools/fetch_osm.py             # Delhi NCR and Bengaluru, with the highways around them
+python tools/fetch_osm.py --regions blr   # only Bengaluru (about 40 requests to Overpass)
+```
+
+This downloads highways and main roads from OpenStreetMap through the public Overpass API
+(one small tile at a time, politely rate-limited, every answer cached in `tools/.osm_cache`
+so a re-run downloads nothing twice) and writes `backend/data/roads.json.gz`. Commit that
+file to deploy it. Restart the server and `/healthz` shows `"roads": "osm"`.
+
+| Area | Detail | What is downloaded |
+|---|---|---|
+| Delhi NCR | city and surroundings | motorway, trunk, primary, secondary and tertiary roads |
+| Bengaluru | city, Peenya, Whitefield, Electronic City, Hosur Road, Tumkur Road, Mysore Road, Bellary Road, NICE Road, ORR, Hoskote, Nelamangala, Dobbaspet, Bidadi, Jigani | same, in detail |
+| Highways around both | Jaipur, Agra, Chandigarh, Rohtak, Meerut; Tumakuru, Mysuru, Hosur and Krishnagiri, Kolar | motorway, trunk and primary |
+
+**What the router uses from OpenStreetMap:** `maxheight`, `maxweight`, `maxaxleload`,
+`hgv=no` and `hgv=destination`, `hgv:conditional` time windows, road class (for speed),
+`maxspeed`, `surface`, `lanes`, `toll`, `bridge`, `tunnel`, `oneway`. Each of these that
+turns up on a road becomes a pin on the map ("From OpenStreetMap") that drivers can confirm
+or dispute with "still there / gone", exactly like a driver report. Driver reports fill the
+gaps; they never need OpenStreetMap to have the tag first.
+
+**Honest gaps.** OpenStreetMap is volunteer-mapped. In India, height, weight and truck-ban
+tags exist on only a small share of roads, and most low bridges and city timings are not in
+it at all. The router therefore knows more than a car map but far less than a surveyed truck
+atlas: treat a route as a good first guess and let drivers' reports correct it. The first
+download prints how many roads carry each tag, so you can see the coverage.
+Speeds are planning averages for trucks, not measurements, and travel time ignores traffic.
+
+**City truck-entry hours.** `backend/data/local_rules.json` holds city rules (for example
+"heavy trucks kept off inner roads 06:00-22:00"). The two that ship are *sample* rules, marked
+unverified: the router avoids those roads while the window runs, still uses them if there is
+no other way, and says so out loud. Edit the file with the real notification of your city.
+
+**Destinations.** A built-in list of about 80 places in Delhi NCR and Bengaluru (with Hindi,
+Tamil and Kannada names) answers instantly and offline. Anything else goes to OpenStreetMap's
+Nominatim search (one request per second, cached, with a real User-Agent, as its usage policy
+asks). Set `PLACES_ONLINE=0` to stay fully offline. A destination must be within 25 km of a
+downloaded road, otherwise the agent says it does not have roads there yet.
+
+## Android app (work in progress)
+
+`android-app/` wraps the web pages in a Capacitor app with native GPS that keeps running
+with the screen off, a keep-awake screen, and the phone's own text-to-speech. Right now it
+holds a **phone test page** (GPS, microphone, Voqalize voice call, phone voices) that
+produces a report. The full driver app joins it next.
+
+- Build the APK for free: GitHub, Actions tab, "Build Android APK", Run workflow. The file
+  is attached to the run. Install it on the phone (allow "install unknown apps").
+- Point the app at a server over https. For a test from your laptop:
+  `cloudflared tunnel --url http://localhost:8000` and paste the address into the app.
+- Not verified on more than one phone yet (Android 15, one device).
+
+Alerts reach the page two ways: pushed over `/api/stream` (server-sent events) the moment
+they are raised, and by the 1 s poll as a backup. The page chimes at once, speaks one
+alert at a time (danger first, stale ones dropped) and falls back to the phone's voice if
+the voice call does not answer. Every alert is timed: `GET /api/alert-stats` gives the
+measured delay (on the same machine the push arrives in about 1 ms against 350 to 520 ms
+for the poll; real network time comes on top).
 
 ## Turning on voice
 
@@ -88,11 +160,11 @@ See `.env.example` for every variable.
   does. The page watches the shared state; when the server raises an alert (a
   restriction ahead, a lane drift) it plays a local chime at once and sends the
   event as a typed turn (`[sensor] alert 12`), so the agent explains it aloud.
-- **Languages.** Speech recognition runs `audira-multi` over Hindi, Tamil and
-  English, with Rohan's voice for all three. When the reply language changes, both
-  legs move together in one `configure`. Hindi and Tamil replies spell numbers
-  as words ("साढ़े तीन", "மூன்றரை") so the voice reads them naturally.
-- **Deterministic safety logic.** Intents are keyword rules in all three languages
+- **Languages.** Speech recognition runs `audira-multi` over Hindi, Tamil, Kannada
+  and English, with Rohan's voice for all of them. When the reply language changes, both
+  legs move together in one `configure`. Hindi, Tamil and Kannada replies spell numbers
+  as words ("साढ़े तीन", "மூன்றரை", "ಮೂರೂವರೆ") so the voice reads them naturally.
+- **Deterministic safety logic.** Intents are keyword rules in all four languages
   (with greetings, small talk and a fallback that lists what you can say), not a
   language model, so a restriction check or a reroute is repeatable and
   testable. Reports are idempotent (a retried turn does not save twice).
@@ -131,23 +203,27 @@ Not done: embeddings or free-text semantic search, and expiring old reports.
 ## What is real and what is simulated
 
 - Real: the Voqalize voice pipeline (once keys are set), the multilingual intent
-  handling, the truck-aware router, the shared restriction store, rerouting, and
-  the dashboard numbers computed from the store.
-- Simplified: the road network is 14 junctions and 17 roads hand-traced along real
-  Delhi NCR highways (NH44, Outer Ring Road, Ring Road, NH48, NH9, UER-II, Dwarka
-  Expressway, KMP Expressway). It is not survey data.
-- Illustrative: the four preloaded restrictions are samples, not verified on the
-  ground.
+  handling, the truck-aware router, the shared restriction store, rerouting, place
+  search, and the dashboard numbers computed from the store.
+- Real, once you run `tools/fetch_osm.py`: the roads, and every restriction that
+  OpenStreetMap records (see the gaps above). Without that file the app uses a
+  hand-drawn 14-junction Delhi NCR network that is not survey data.
+- Illustrative: the preloaded sample reports (four on the demo network, three in
+  Bengaluru) and the two city truck-hour rules. They are labelled "sample" on screen.
 - Simulated: truck movement (sped up, adjustable), the lane-drift signal, and the
   previous week of trips on the dashboard. Diesel is an estimate from assumed
-  mileage per truck and ₹90 per litre.
-- Hindi and Tamil wording should get a native speaker's review before a public demo.
+  mileage per truck and ₹90 per litre. Axle loads and the Bengaluru truck T4 are made up.
+- Approximate: built-in place coordinates are town or area centres, good enough to pick
+  a road, not a loading dock.
+- Hindi, Tamil and Kannada wording should get a native speaker's review before a public demo.
 
 ## Layout
 
 ```
 backend/
-  app/geo.py        road graph, trucks, restriction rules, router
+  app/geo.py        road graph, trucks, restriction rules
+  app/roadnet.py    OpenStreetMap graph builder, nearest road, A* truck router, city rules
+  app/places.py     destination search: built-in list + Nominatim
   app/store.py      shared state, SQLite, simulation, fleet stats
   app/lang.py       language detection, number parsing and number words
   app/copilot.py    the conversation: intents, replies, screen actions
@@ -155,6 +231,8 @@ backend/
   app/brain.py      the Voqalize Brain
   app/main.py       FastAPI: pages, API, /brain, Cortex, sessions.connect
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
+tools/fetch_osm.py  downloads and caches the road data
+backend/data/       roads.json.gz (you build it), local_rules.json (city truck hours)
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts, styles, vendored Leaflet and the voice bundle

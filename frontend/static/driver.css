@@ -5,7 +5,8 @@ body.drv { overflow: hidden; }
 .drv .round.sm { width: 34px; height: 34px; font-size: 15px; background: var(--panel-2); color: var(--text); box-shadow: none; }
 
 .top { position: fixed; z-index: 500; left: 12px; right: 12px; top: calc(12px + env(safe-area-inset-top)); display: flex; gap: 10px; align-items: center; background: #fff; color: #111; border-radius: 16px; padding: 8px 12px; box-shadow: 0 3px 14px rgba(0,0,0,.45); max-width: 440px; }
-.top .dest { flex: 1; line-height: 1.15; }
+.top .dest { flex: 1; line-height: 1.15; text-align: left; background: none; border: none; color: inherit; padding: 0; cursor: pointer; }
+.top .dest b::after { content: " ▾"; font-size: 14px; color: #5b6270; }
 .top .dest b { font-size: 20px; }
 .top .muted { color: #5b6270; }
 .top .pill { background: #eef1f5; border-color: #dde2ea; color: #333; font-size: 13px; }
@@ -89,3 +90,12 @@ body.drv { overflow: hidden; }
 .truckmk.me { animation: mepulse 2s infinite; }
 @keyframes mepulse { 0% { box-shadow: 0 0 0 3px #fff, 0 0 0 3px rgba(26,115,232,.6); } 70% { box-shadow: 0 0 0 3px #fff, 0 0 0 16px rgba(26,115,232,0); } 100% { box-shadow: 0 0 0 3px #fff; } }
 .osm-tiles { filter: none; }
+
+.destinput { width: 100%; box-sizing: border-box; font-size: 18px; padding: 12px 14px; border-radius: 12px; border: 2px solid #d5dae2; background: #fff; color: #111; margin-top: 10px; }
+.destlist { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; max-height: 50vh; overflow: auto; }
+.destlist button { text-align: left; background: #f4f6f9; color: #111; border: none; border-radius: 12px; padding: 10px 12px; font-size: 17px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.destlist button small { color: #5b6270; font-size: 12px; }
+.destlist button:active { background: #e3ebf9; }
+.destlist .empty { color: #5b6270; padding: 8px 2px; }
+
+.zonenote:not(:empty) { margin-top: 8px; background: #fff4d6; color: #5a4300; border-radius: 12px; padding: 8px 10px; font-size: 13px; }

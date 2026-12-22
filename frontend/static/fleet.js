@@ -1,9 +1,9 @@
-import { Agent } from "./agent.js?v=3";
-import { TRUCK_COLORS, drawNetwork, escapeHtml, hazardMarker, makeMap, truckMarker } from "./map.js?v=3";
+import { Agent } from "./agent.js?v=5";
+import { TRUCK_COLORS, drawNetwork, escapeHtml, hazardMarker, makeMap, truckMarker } from "./map.js?v=5";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
-let lang = ["hi", "en", "ta"].includes(qs.get("lang")) ? qs.get("lang") : "en";
+let lang = ["hi", "en", "ta", "kn"].includes(qs.get("lang")) ? qs.get("lang") : "en";
 $("lang").value = lang;
 $("lang").onchange = (e) => (location.search = `?lang=${e.target.value}`);
 
@@ -11,10 +11,24 @@ const CHIPS = {
   en: ["Give me the summary", "Which trucks had warnings?", "Fuel cost?", "Where are the trucks?", "What did drivers report?", "How is Ramesh doing?", "Show all"],
   hi: ["सारांश बताओ", "किन ट्रकों को चेतावनी मिली?", "डीज़ल कितना लगा?", "ट्रक कहाँ हैं?", "ड्राइवरों ने क्या रिपोर्ट किया?", "रमेश का हाल बताओ", "सब दिखाओ"],
   ta: ["சுருக்கம் சொல்லு", "எந்த லாரிக்கு எச்சரிக்கை?", "டீசல் செலவு?", "லாரிகள் எங்கே?", "டிரைவர் புகார்கள்?", "முருகன் எப்படி?", "எல்லா லாரிகள்"],
+  kn: ["ಸಾರಾಂಶ ಹೇಳಿ", "ಯಾವ ಲಾರಿಗಳಿಗೆ ಎಚ್ಚರಿಕೆ ಬಂತು?", "ಡೀಸೆಲ್ ಖರ್ಚು ಎಷ್ಟು?", "ಲಾರಿಗಳು ಎಲ್ಲಿವೆ?", "ಚಾಲಕರು ಏನು ವರದಿ ಮಾಡಿದ್ದಾರೆ?", "ಮಂಜುನಾಥ್ ಹೇಗಿದ್ದಾರೆ?", "ಎಲ್ಲವನ್ನೂ ತೋರಿಸಿ"],
 };
+
+// City areas the fleet map can jump to: [lat, lng, zoom, label, truck ids based there].
+const REGIONS = {
+  NCR: [28.62, 77.08, 10, "Delhi NCR", ["T1", "T2", "T3"]],
+  BLR: [12.98, 77.62, 10, "Bengaluru", ["T4"]],
+};
+const health = await fetch("/healthz").then((r) => r.json()).catch(() => ({ trucks: ["T1", "T2", "T3"] }));
+const regionKeys = Object.keys(REGIONS).filter((k) => REGIONS[k][4].some((t) => health.trucks.includes(t)));
+if (regionKeys.length) {
+  $("region").innerHTML = regionKeys.map((k) => `<option value="${k}">${REGIONS[k][3]}</option>`).join("");
+  if (regionKeys.length > 1) $("regionWrap").style.display = "";
+}
 
 const fmt = new Intl.NumberFormat("en-IN");
 const map = makeMap("fleetmap");
+if (regionKeys.length) map.setView(REGIONS[regionKeys[0]].slice(0, 2), REGIONS[regionKeys[0]][2]);
 drawNetwork(map, { paddingTopLeft: [400, 70], paddingBottomRight: [420, 20] });
 const hazardLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
@@ -23,6 +37,16 @@ const trucks = new Map();
 let filter = { ids: null, metric: "km", title: "All trucks · last 7 days" };
 let focus = null;
 let data = null;
+
+function dest(id) {
+  const d = data?.trucks_live?.[id]?.destination;
+  return d ? ` · to ${escapeHtml(d.name)}` : "";
+}
+
+$("region").onchange = (e) => {
+  const r = REGIONS[e.target.value];
+  map.flyTo([r[0], r[1]], r[2], { duration: 1.2 });
+};
 
 function render() {
   if (!data) return;
@@ -44,7 +68,7 @@ function render() {
       const cls = ["tcard", dim ? "dim" : "", focus === p.id ? "focus" : ""].join(" ");
       return `<div class="${cls}" data-id="${p.id}">
         <div class="row"><span class="dot" style="background:${TRUCK_COLORS[p.id]}"></span><span class="nm">${p.id} · ${escapeHtml(p.driver)}</span><span class="status ${p.status}">${STATUS[p.status] || p.status}</span></div>
-        <div class="sub">${escapeHtml(p.plate)} · ${p.height_m} m · ${p.gvw_t} t</div>
+        <div class="sub">${escapeHtml(p.plate)} · ${p.height_m} m · ${p.gvw_t} t${dest(p.id)}</div>
         <div class="nums"><span><b>${p.trips}</b> trips</span><span><b>${fmt.format(Math.round(p.km))}</b> km</span><span><b>${fmt.format(Math.round(p.fuel_l))}</b> L</span><span><b>${p.warnings}</b> warnings</span><span><b>${p.reports}</b> reports</span></div>
       </div>`;
     })
@@ -158,7 +182,7 @@ const actions = {
 
 const agent = new Agent({
   role: "manager",
-  truckId: "T1",
+  truckId: health.trucks[0] || "T1",
   lang,
   onReply: (t) => addMsg(t, "bot"),
   onUser: (t) => addMsg(t, "user"),
