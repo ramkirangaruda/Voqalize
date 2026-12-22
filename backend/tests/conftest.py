@@ -5,3 +5,23 @@ import os
 os.environ.setdefault("ROADS_FILE", "demo")
 os.environ.setdefault("PLACES_ONLINE", "0")
 os.environ.setdefault("PLACES_CACHE", os.path.join(os.path.dirname(__file__), ".places_cache.json"))
+
+
+# ── run the whole suite on PostgreSQL + PostGIS ─────────────────────────────
+# TEST_DATABASE_URL=postgresql://user:pass@host/db pytest   (the database is wiped per test)
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _postgres_for_every_test(monkeypatch):
+    url = os.environ.get("TEST_DATABASE_URL")
+    if not url:
+        yield
+        return
+    import psycopg
+
+    with psycopg.connect(url, autocommit=True) as c:
+        c.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        c.execute("CREATE SCHEMA public")
+    monkeypatch.setenv("SAATHI_FORCE_DB", url)
+    yield

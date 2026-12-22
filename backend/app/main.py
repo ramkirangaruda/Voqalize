@@ -38,6 +38,7 @@ from starlette.websockets import WebSocketDisconnect
 from voqalize.sdk import SessionRejected, run_session, serve
 
 from . import geo, places
+from . import live as livemod
 from .actions import action_json
 from . import llm
 from .brain import CoPilotBrain
@@ -55,21 +56,10 @@ _chats: dict[str, tuple[CoPilot, float]] = {}
 
 
 # ─── alert delivery: push to the page, and measure how long it takes ────────
-_subscribers: dict[str, set[asyncio.Queue]] = {}
-_loop: asyncio.AbstractEventLoop | None = None
+live = livemod.connect()  # Redis when REDIS_URL is set, else this process's memory
+store.attach_live(live)
 # One record per alert the page acted on: where each millisecond went.
 _alert_metrics: collections.deque = collections.deque(maxlen=500)
-
-
-def _push_alert(truck_id: str, alert: dict) -> None:
-    """Runs in whichever thread raised the alert; hands it to the event loop."""
-    if _loop is None:
-        return
-    for q in list(_subscribers.get(truck_id, ())):
-        _loop.call_soon_threadsafe(q.put_nowait, alert)
-
-
-store.alert_hook = _push_alert
 
 
 async def _sim_loop() -> None:
@@ -97,12 +87,12 @@ async def _cortex() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _loop
-    _loop = asyncio.get_running_loop()
+    live.bind_loop(asyncio.get_running_loop())
     tasks = [asyncio.create_task(_sim_loop())]
     if os.environ.get("VOQALIZE_CORTEX_URL") and os.environ.get("VOQALIZE_AGENT_SECRET"):
         tasks.append(asyncio.create_task(_cortex()))
     yield
+    store.flush()  # GPS history still in the buffer
     for t in tasks:
         t.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -192,31 +182,40 @@ async def stream(truck: str, after: int = 0) -> StreamingResponse:
     so a dropped stream costs at most a second, never an alert.
     """
     _truck(truck)
-    q: asyncio.Queue = asyncio.Queue()
-    _subscribers.setdefault(truck, set()).add(q)
 
     async def gen():
+        yield "retry: 1000\n\n"
+        seen = after
+        events = live.stream(truck)  # subscribe first, so nothing falls between backlog and live
+        pending = asyncio.ensure_future(events.__anext__())
+        # Anything raised while the page was reconnecting (only recent ones matter).
+        for a in await asyncio.to_thread(live.recent_alerts, truck, after):
+            seen = max(seen, a["seq"])
+            yield _sse("alert", {**a, "age_ms": int((time.time() - a["ts"]) * 1000)})
         try:
-            yield "retry: 1000\n\n"
-            # Anything raised while the page was reconnecting (only recent ones matter).
-            for a in store.truck_view(truck, after_alert=after)["alerts"]:
-                if a["age_ms"] < 60_000:
-                    yield _sse("alert", a)
             while True:
-                try:
-                    a = await asyncio.wait_for(q.get(), timeout=15)
-                except asyncio.TimeoutError:
+                a = await pending
+                pending = asyncio.ensure_future(events.__anext__())
+                if a is None:
                     yield ": keep-alive\n\n"
-                    continue
-                yield _sse("alert", {**a, "age_ms": int((time.time() - a["ts"]) * 1000)})
+                elif a["seq"] > seen:
+                    seen = a["seq"]
+                    yield _sse("alert", {**a, "age_ms": int((time.time() - a["ts"]) * 1000)})
         finally:
-            _subscribers.get(truck, set()).discard(q)
+            pending.cancel()
+            await events.aclose()
 
     return StreamingResponse(
         gen(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
     )
+
+
+@app.get("/api/live")
+async def live_positions() -> dict:
+    """Where every truck that is reporting a real GPS position is right now."""
+    return {"store": live.kind, "trucks": await asyncio.to_thread(live.positions)}
 
 
 class AlertMetric(BaseModel):
@@ -305,9 +304,20 @@ async def spike_fixes(limit: int = 50) -> dict:
     }
 
 
+_fleet_cache: dict[int, tuple[float, dict]] = {}
+FLEET_CACHE_S = 30.0
+
+
 @app.get("/api/fleet")
-async def fleet(days: int = 7) -> dict:
-    return {**store.fleet_stats(days), "events": store.recent_events(25)}
+def fleet(days: int = 7) -> dict:
+    """The fleet dashboard numbers. The page asks every 2 s; the database is asked at most every
+    30 s (a free serverless database sleeps when idle, and a forgotten tab must not keep it up)."""
+    hit = _fleet_cache.get(days)
+    if hit and time.time() - hit[0] < FLEET_CACHE_S:
+        return hit[1]
+    out = {**store.fleet_stats(days), "events": store.recent_events(25)}
+    _fleet_cache[days] = (time.time(), out)
+    return out
 
 
 # ─── destinations ─────────────────────────────────────────────────────────
@@ -424,6 +434,7 @@ async def pause(truck_id: str, body: PauseBody) -> dict:
 @app.post("/api/reset")
 async def reset() -> dict:
     store.reset_reports()
+    _fleet_cache.clear()
     _chats.clear()
     _alert_metrics.clear()
     return {"ok": True}
@@ -570,6 +581,8 @@ async def healthz() -> dict:
         "roads": geo.DATASET,
         "roads_meta": {k: geo.DATASET_META.get(k) for k in ("source", "fetched", "regions", "edges")} if geo.DATASET != "demo" else {},
         "trucks": sorted(geo.TRUCKS),
+        "database": store.db.kind,
+        "live": live.kind,
     }
 
 

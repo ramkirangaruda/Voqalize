@@ -12,12 +12,14 @@ import dataclasses
 import json
 import os
 import random
-import sqlite3
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 
+from loguru import logger
+
+from . import db as dbmod
 from . import geo, livegps, roadnet
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
 from .places import Place
@@ -125,10 +127,8 @@ class Store:
     def __init__(self, db_path: str | None = None, sim_factor: float = DEFAULT_SIM_FACTOR) -> None:
         self.lock = threading.RLock()
         self.sim_factor = sim_factor
-        self.db_path = db_path or os.environ.get("COPILOT_DB", ":memory:")
-        self.db = sqlite3.connect(self.db_path, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self._schema()
+        self.db_path = db_path or os.environ.get("COPILOT_DB") or None
+        self.db = dbmod.connect(self.db_path)  # DATABASE_URL (PostgreSQL) wins over a path
         self.restrictions: dict[str, Restriction] = {}
         self._load_restrictions()
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
@@ -136,35 +136,16 @@ class Store:
         # Called with (truck_id, alert dict) whenever an alert is raised. The web layer
         # uses it to push the alert to the page at once instead of waiting for a poll.
         self.alert_hook = None
+        self.live = None  # app.live.Live, attached by attach_live()
+        self._crumbs: list[tuple] = []
+        self._crumb_ts: dict[str, float] = {}
+        self._last_flush = time.time()
         for lt in self.trucks.values():
             self._default_trip(lt)
             lt.route = self.plan(lt.truck.id)
         self._seed_history()
 
     # ─── schema and seed ──────────────────────────────────────────────
-
-    def _schema(self) -> None:
-        self.db.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS restrictions (
-              id TEXT PRIMARY KEY, kind TEXT, value REAL, lat REAL, lng REAL, edge_id TEXT,
-              note TEXT, source TEXT, reported_by TEXT, created_at REAL, client_ref TEXT UNIQUE,
-              text TEXT DEFAULT '', confirms INTEGER DEFAULT 1, disputes INTEGER DEFAULT 0, last_confirmed REAL DEFAULT 0
-            );
-            CREATE TABLE IF NOT EXISTS events (
-              id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, truck_id TEXT, kind TEXT, detail TEXT
-            );
-            CREATE TABLE IF NOT EXISTS gps_points (
-              id INTEGER PRIMARY KEY AUTOINCREMENT, truck_id TEXT, trip_id TEXT, ts REAL,
-              lat REAL, lng REAL, acc REAL, speed REAL, bearing REAL, km REAL, status TEXT
-            );
-            CREATE INDEX IF NOT EXISTS gps_points_truck_ts ON gps_points (truck_id, ts);
-            CREATE TABLE IF NOT EXISTS trips (
-              id TEXT PRIMARY KEY, truck_id TEXT, started REAL, ended REAL, km REAL,
-              warnings INTEGER, roads TEXT, status TEXT
-            );
-            """
-        )
 
     def _load_restrictions(self) -> None:
         rows = self.db.execute("SELECT * FROM restrictions").fetchall()
@@ -179,7 +160,7 @@ class Store:
             for rid, kind, value, lat, lng, note in SEED_BLR:
                 self._insert(Restriction(rid, kind, value, lat, lng, geo.nearest_edge(lat, lng, 3.0), note, "seed", None, now - 86400 * 30))
             rows = self.db.execute("SELECT * FROM restrictions").fetchall()
-        saved_osm: dict[str, sqlite3.Row] = {}
+        saved_osm: dict[str, dict] = {}
         for r in rows:
             if r["source"] == "osm":
                 saved_osm[r["id"]] = r
@@ -400,6 +381,7 @@ class Store:
                     return summary
                 summary.update({"destination": place.name, "place": place.name})
                 self.log(truck_id, "destination_change", {"to": place.name, "km": summary.get("km")})
+                self._persist(lt, force=True)
                 return summary
             if lt.status == "arrived":
                 lt.origin, lt.origin_anchor = lt.dest, lt.dest_anchor
@@ -498,6 +480,8 @@ class Store:
                 # Clear "blocked" and "approach" alerts so a new route can announce its own.
                 lt.alerted = {a for a in lt.alerted if not a.startswith(("blocked:", "approach:"))}
             lt.last_reroute = summary
+            if summary.get("ok"):
+                self._persist(lt, force=True)
             if blockers:
                 self.log(truck_id, "reroute", summary)
             return summary
@@ -528,6 +512,7 @@ class Store:
                 self.log(truck_id, "trip_start", {"roads": lt.route.roads if lt.route else []})
             if lt.status != "held":
                 lt.status = "driving"
+            self._persist(lt, force=True)
             return lt
 
     def pause(self, truck_id: str, paused: bool) -> None:
@@ -537,6 +522,7 @@ class Store:
                 lt.status = "paused"
             elif not paused and lt.status == "paused":
                 lt.status = "driving"
+            self._persist(lt, force=True)
 
     def _alert(self, lt: LiveTruck, type_: str, rid: str | None, text: str) -> None:
         self._alert_seq += 1
@@ -548,6 +534,56 @@ class Store:
                 self.alert_hook(lt.truck.id, alert.__dict__.copy())
             except Exception:  # a broken listener must never stop the simulation
                 pass
+
+    # ─── live state shared with Redis (or memory) ─────────────────────
+
+    def attach_live(self, live) -> None:
+        """Use ``live`` for current positions, alerts and the trip each truck is on, and pick up
+        any gps trips that were running when the server last stopped."""
+        self.live = live
+        self.alert_hook = live.publish_alert
+        self._restore_trips()
+
+    def _persist(self, lt: LiveTruck, force: bool = False) -> None:
+        if self.live is None or lt.source != "gps":
+            return
+        if lt.status in ("idle", "arrived") or lt.dest is None:
+            self.live.clear_trip(lt.truck.id)
+            return
+        lat, lng = lt.position()
+        self.live.save_trip(
+            lt.truck.id,
+            {"status": lt.status, "trip_id": lt.trip_id, "trip_km": lt.trip_km, "warnings": lt.warnings,
+             "dest": {"name": lt.dest.name, "lat": lt.dest.lat, "lng": lt.dest.lng}, "lat": lat, "lng": lng,
+             "gps_ts": (lt.live or {}).get("ts", 0.0), "saved": time.time()},
+            force=force,
+        )
+
+    def _restore_trips(self) -> None:
+        for tid, lt in self.trucks.items():
+            saved = self.live.load_trip(tid) if self.live else None
+            if not saved or saved.get("status") not in ("driving", "paused", "held"):
+                continue
+            # Whichever of the last position and the saved trip is newer says where the truck is.
+            pos = self.live.position(tid)
+            if pos is None or pos.get("ts", 0.0) < saved.get("gps_ts", 0.0):
+                pos = {"lat": saved["lat"], "lng": saved["lng"]}
+            here = roadnet.nearest(pos["lat"], pos["lng"], 1.0)
+            dest = Place(saved["dest"]["name"], saved["dest"]["lat"], saved["dest"]["lng"], source="restored")
+            dest_anchor = self._place_anchor(dest)
+            if here is None or dest_anchor is None:
+                continue
+            with self.lock:
+                lt.source = "gps"
+                lt.origin, lt.origin_anchor = Place("Current location", pos["lat"], pos["lng"], source="gps"), here
+                lt.dest, lt.dest_anchor = dest, dest_anchor
+                lt.route = self.plan(tid)
+                if lt.route is None:
+                    continue
+                lt.km, lt.status, lt.trip_id = 0.0, saved["status"], saved.get("trip_id")
+                lt.trip_km, lt.warnings = saved.get("trip_km", 0.0), saved.get("warnings", 0)
+                lt.planned_from = (pos["lat"], pos["lng"])
+            logger.info("restored the trip of {} to {}", tid, dest.name)
 
     def _alert_blocked(self, lt: LiveTruck, r: Restriction, d: float) -> None:
         key = f"blocked:{r.id}"
@@ -586,6 +622,9 @@ class Store:
             lt.live = {"lat": d.lat if d.lat is not None else fix.lat, "lng": d.lng if d.lng is not None else fix.lng,
                        "raw_lat": fix.lat, "raw_lng": fix.lng, "ts": fix.ts, "recv": now, "acc": fix.acc,
                        "speed": fix.speed if fix.speed is not None else lt.gps.speed_ms, "bearing": fix.bearing}
+            if self.live is not None:
+                self.live.set_position(truck_id, lt.live)
+                self._persist(lt)
             if lt.status == "idle":
                 self._follow_position(lt, fix)
             if active:
@@ -603,12 +642,39 @@ class Store:
                     if d.arrived and lt.status != "arrived":
                         self._finish(lt)
                 if lt.trip_id:
-                    self.db.execute(
-                        "INSERT INTO gps_points (truck_id, trip_id, ts, lat, lng, acc, speed, bearing, km, status) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                        (truck_id, lt.trip_id, fix.ts, fix.lat, fix.lng, fix.acc, lt.live["speed"], fix.bearing, round(lt.km, 3), lt.gps.status),
-                    )
+                    self._breadcrumb(lt, fix)
             out.update({"km": round(lt.km, 2), "remaining_km": round((lt.route.km - lt.km) if lt.route else 0.0, 1), "lateral_m": d.lateral_m})
             return out
+
+    # A free serverless database sleeps when it is not touched and is billed by awake time, so
+    # the GPS history is a sample (one point per 3 s) written in one batch every 30 s.
+    CRUMB_EVERY_S = 3.0
+    FLUSH_EVERY_S = 30.0
+    _CRUMB_COLS = ["truck_id", "trip_id", "ts", "lat", "lng", "acc", "speed", "bearing", "km", "status"]
+
+    def _breadcrumb(self, lt: LiveTruck, fix: livegps.Fix) -> None:
+        if fix.ts - self._crumb_ts.get(lt.truck.id, 0.0) < self.CRUMB_EVERY_S:
+            return
+        self._crumb_ts[lt.truck.id] = fix.ts
+        self._crumbs.append((lt.truck.id, lt.trip_id, fix.ts, fix.lat, fix.lng, fix.acc, lt.live["speed"], fix.bearing, round(lt.km, 3), lt.gps.status))
+        if time.time() - self._last_flush >= self.FLUSH_EVERY_S or len(self._crumbs) >= 200:
+            self.flush()
+
+    def flush(self) -> None:
+        """Write the buffered GPS history. Safe to call at any time (and on shutdown)."""
+        with self.lock:
+            rows, self._crumbs = self._crumbs, []
+            self._last_flush = time.time()
+            if rows:
+                try:
+                    self.db.insert_many("gps_points", self._CRUMB_COLS, rows)
+                except Exception as exc:
+                    logger.warning("could not save {} GPS points: {}", len(rows), exc)
+
+    def prune(self, keep_days: int = 30) -> None:
+        """Forget raw GPS points older than ``keep_days`` (trip summaries stay)."""
+        self.db.execute("DELETE FROM gps_points WHERE ts < ?", (time.time() - keep_days * 86400,))
+        self.db.commit()
 
     def _follow_position(self, lt: LiveTruck, fix: livegps.Fix) -> None:
         """Before a trip starts the route should begin where the truck actually is."""
@@ -650,7 +716,10 @@ class Store:
         return EDGES[span[0]].speed_kmh if span else 40.0
 
     def _finish(self, lt: LiveTruck) -> None:
+        self.flush()
         lt.status = "arrived"
+        if self.live is not None:
+            self.live.clear_trip(lt.truck.id)
         lt.trip_km += lt.km
         self._alert(lt, "arrived", None, f"arrived at {lt.dest.name if lt.dest else 'the destination'}")
         if lt.trip_id:
@@ -776,6 +845,8 @@ class Store:
 
     def _gps_view(self, lt: LiveTruck) -> dict:
         """What the pages need to say about the phone's signal. Honest: 'simulated' when no phone is connected."""
+        if lt.source == "gps" and lt.live is None:
+            return {"source": "gps", "status": "waiting", "age_s": None, "acc_m": None, "speed_kmh": 0, "fixes": 0, "rejected": 0}
         if lt.source != "gps" or lt.live is None:
             return {"source": "sim", "status": "simulated"}
         age = max(0.0, time.time() - lt.live["recv"])
