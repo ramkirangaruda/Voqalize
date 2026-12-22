@@ -99,3 +99,12 @@ body.drv { overflow: hidden; }
 .destlist .empty { color: #5b6270; padding: 8px 2px; }
 
 .zonenote:not(:empty) { margin-top: 8px; background: #fff4d6; color: #5a4300; border-radius: 12px; padding: 8px 10px; font-size: 13px; }
+
+/* status and GPS pills stacked at the top right */
+.pills{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.pill.gps{font-size:11px;padding:2px 8px;background:#e8f5ee;color:#0a6b43}
+.pill.gps.warn{background:#fff3d6;color:#8a5a00}
+.pill.gps.bad{background:#fde4e4;color:#a11}
+
+/* a phone is sending real positions: the simulator controls mean nothing */
+body.real-gps label[title^="Simulated"], body.real-gps [data-drift]{display:none}

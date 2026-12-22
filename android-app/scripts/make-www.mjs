@@ -1,21 +1,42 @@
-// Builds android-app/www: the pages the APK carries inside it.
-// For now that is the phone test page; the full driver app joins it later.
+// Builds android-app/www: everything the APK carries inside it.
+//
+//   index.html      start screen: server address, truck, language
+//   driver.html     the driver screen (the same page the website serves), plus native.js
+//   fleet.html      the fleet screen
+//   phonetest.html  the phone test page (GPS, microphone, voice, phone voices)
+//   static/…        the website's scripts, styles and the Voqalize voice client
 import { build } from "esbuild";
-import { cpSync, mkdirSync, rmSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
-const frontend = resolve(root, "..", "frontend", "static");
+const frontend = resolve(root, "..", "frontend");
 const www = resolve(root, "www");
 
 rmSync(www, { recursive: true, force: true });
-mkdirSync(www, { recursive: true });
-cpSync(resolve(root, "spike", "index.html"), resolve(www, "index.html"));
-await build({ entryPoints: [resolve(root, "spike", "spike.js")], bundle: true, format: "esm", minify: true, target: "es2020", outfile: resolve(www, "spike.js"), external: ["./agent.js"] });
-// The shared voice client and Agent class come from the web app, unchanged.
-await build({ entryPoints: [resolve(frontend, "agent.js")], bundle: false, format: "esm", outfile: resolve(www, "agent.js") });
-mkdirSync(resolve(www, "vendor"), { recursive: true });
-cpSync(resolve(frontend, "vendor", "voice.js"), resolve(www, "vendor", "voice.js"));
+mkdirSync(resolve(www, "static"), { recursive: true });
+
+// The website's own files, unchanged.
+cpSync(resolve(frontend, "static"), resolve(www, "static"), { recursive: true });
+
+// Pages: links that the server answers at "/fleet" become files here.
+const page = (name, extra = (s) => s) => {
+  let s = readFileSync(resolve(frontend, name), "utf8");
+  s = s.replaceAll('href="/"', 'href="index.html"');
+  writeFileSync(resolve(www, name), extra(s));
+};
+const withNative = (s) => s.replace(/(<script type="module" src="\/static\/(?:driver|fleet)\.js)/, '<script type="module" src="/static/native.js"></script>\n$1');
+page("driver.html", withNative);
+page("fleet.html", withNative);
+
+cpSync(resolve(root, "app", "index.html"), resolve(www, "index.html"));
+cpSync(resolve(root, "spike", "index.html"), resolve(www, "phonetest.html"));
+const t = readFileSync(resolve(www, "phonetest.html"), "utf8").replace('src="spike.js"', 'src="phonetest.js"');
+writeFileSync(resolve(www, "phonetest.html"), t);
+
+const common = { bundle: true, format: "esm", minify: true, target: "es2020" };
+await build({ ...common, entryPoints: [resolve(root, "app", "native.js")], outfile: resolve(www, "static", "native.js") });
+await build({ ...common, entryPoints: [resolve(root, "spike", "spike.js")], outfile: resolve(www, "phonetest.js"), external: ["/static/agent.js"] });
 console.log("www built");

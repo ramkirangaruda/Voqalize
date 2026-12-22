@@ -81,6 +81,16 @@ export class Agent {
   // The browser's own voice: the fallback when the voice call is down or not answering.
   // Returns false when the browser has no voice for this language (Kannada is often missing).
   _speakLocal(text, lang) {
+    if (globalThis.SaathiNative?.speak) {
+      globalThis.SaathiNative.speak(text, lang).then((ok) => {
+        if (!ok) this._speakBrowser(text, lang);
+      });
+      return true;
+    }
+    return this._speakBrowser(text, lang);
+  }
+
+  _speakBrowser(text, lang) {
     if (!("speechSynthesis" in window)) return false;
     const tag = { hi: "hi-IN", ta: "ta-IN", kn: "kn-IN", en: "en-IN" }[lang] || "en-IN";
     const voices = speechSynthesis.getVoices();

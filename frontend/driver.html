@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Highway Saathi · Driver</title>
   <link rel="icon" href="/static/favicon.svg" />
+  <script src="/static/base.js?v=5"></script>
   <link rel="stylesheet" href="/static/vendor/leaflet.css?v=5" />
   <link rel="stylesheet" href="/static/style.css?v=5" />
   <link rel="stylesheet" href="/static/driver.css?v=5" />
@@ -20,7 +21,7 @@
     <div class="small muted" id="destLabel">Driving to</div>
     <b id="destName">…</b>
   </button>
-  <span class="pill" id="status">not started</span>
+  <span class="pills"><span class="pill" id="status">not started</span><span class="pill gps" id="gpsChip" hidden></span></span>
 </header>
 <div id="banner"><span class="icon">⚠️</span><div><div id="bannerTitle"></div><div class="body" id="bannerBody"></div></div></div>
 
