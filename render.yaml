@@ -24,9 +24,10 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
-      # Real roads, built by the "Build road data" workflow (see docs/DEPLOY.md).
+      # Real roads, built by the "Build road data" workflow (see docs/DEPLOY.md). The slim copy
+      # (road shapes simplified to 5 m) fits in 512 MB; the full one does not.
       - key: ROADS_URL
-        value: https://github.com/ramkirangaruda/voqalize/releases/download/road-data/roads.json.gz
+        value: https://github.com/ramkirangaruda/voqalize/releases/download/road-data/roads-slim.json.gz
       # Ping our own public URL so the free instance never sleeps (the voice brain needs it up).
       - key: KEEP_AWAKE
         value: "1"
