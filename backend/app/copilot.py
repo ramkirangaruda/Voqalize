@@ -234,7 +234,7 @@ REPORTED_WORDS = [
     "रिपोर्ट हुआ", "रिपोर्ट हुई", "रिपोर्ट किया गया", "क्या रिपोर्ट", "कोई रिपोर्ट", "रिपोर्ट्स", "रिपोर्ट बताओ", "ड्राइवरों ने", "ड्राइवर ने क्या", "किसी ने बताया", "क्या बताया गया",
     "என்ன புகார்", "புகார்கள்", "ரிப்போர்ட்ஸ்", "ரிப்போர்ட் ஆகி", "டிரைவர்கள் என்ன", "யாராவது சொன்னாங்களா",
 ]
-STILL_THERE = ["ಇನ್ನೂ ಇದೆ", "ಈಗಲೂ ಇದೆ", "ಅಲ್ಲೇ ಇದೆ", "still there", "still here", "it is there", "it's there", "yes it is there", "அभी भी है", "अभी भी है", "अब भी है", "वहीं है", "वो है", "இன்னும் இருக்கு", "இன்னும் உள்ளது", "இன்னும் இருக்கிறது"]
+STILL_THERE = ["ಇನ್ನೂ ಇದೆ", "ಈಗಲೂ ಇದೆ", "ಅಲ್ಲೇ ಇದೆ", "still there", "still here", "it is there", "it's there", "yes it is there", "अभी भी है", "अब भी है", "वहीं है", "वो है", "இன்னும் இருக்கு", "இன்னும் உள்ளது", "இன்னும் இருக்கிறது"]
 GONE = ["ಹೋಗಿದೆ", "ಈಗ ಇಲ್ಲ", "ಇನ್ನು ಇಲ್ಲ", "ತೆಗೆದಿದ್ದಾರೆ", "it's gone", "its gone", "is gone", "not there", "no longer", "removed", "cleared", "not anymore", "nahi hai", "अब नहीं", "हट गया", "हट गई", "हटा दिया", "ख़त्म हो गया", "खत्म हो गया", "वहाँ नहीं", "वहां नहीं", "இப்போ இல்ல", "இப்போது இல்லை", "இல்லை இப்போ", "நீக்கப்பட்டது", "போயிடுச்சு"]
 
 LANG_SWITCH = {
@@ -650,7 +650,7 @@ class CoPilot:
         drivers = sum(1 for h in hits if h.r.source == "driver")
         lead = _t(
             L,
-            f"{len(hits)} report{'s' if len(hits) > 1 else ''} " + ("on your route" if not kind else "found") + (f", {drivers} from drivers" if drivers else "") + ". ",
+            f"{len(hits)} report{'s' if len(hits) > 1 else ''} " + ("on your route" if not kind else "found") + (f", {drivers} from drivers" if drivers else "") + ": ",
             f"{num(len(hits), L)} रिपोर्ट " + ("आपके रास्ते पर" if not kind else "मिलीं") + (f", {num(drivers, L)} ड्राइवरों की" if drivers else "") + "। ",
             f"{num(len(hits), L)} புகார் " + ("உங்கள் வழியில்" if not kind else "கிடைத்தது") + (f", {num(drivers, L)} டிரைவர்கள் தெரிவித்தவை" if drivers else "") + ". ", f"{num(len(hits), L)} {'ವರದಿ' if len(hits) == 1 else 'ವರದಿಗಳು'} " + ("ನಿಮ್ಮ ದಾರಿಯಲ್ಲಿ" if not kind else "ಸಿಕ್ಕಿವೆ") + (f", {num(drivers, L)} ಚಾಲಕರಿಂದ" if drivers else "") + ". ",
         )
