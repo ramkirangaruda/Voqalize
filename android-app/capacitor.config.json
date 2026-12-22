@@ -1,0 +1,7 @@
+{
+  "appId": "in.highwaysaathi.app",
+  "appName": "Highway Saathi",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "android": { "useLegacyBridge": true, "allowMixedContent": false }
+}
