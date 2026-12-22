@@ -124,8 +124,9 @@ To change a secret: Render, the service, **Environment**, edit, **Save, rebuild 
   - Start-up about 2 minutes (loading 120,853 road pieces), so a restart is not instant.
   - Planning a new route takes 4 to 7 seconds (Peenya to Hosur, Delhi to Jaipur). The page
     poll takes about 0.1 s.
-  - Bandwidth: 5 GB a month. Each open driver or fleet page polls about 20 KB a second
-    (compressed), roughly 70 MB an hour, so about 70 page-hours a month. Close pages you are
+  - Bandwidth: 5 GB a month. An open driver page polls about 6 KB a second (compressed;
+    the map pins are sent only when they change), roughly 22 MB an hour, so about 200
+    page-hours a month. The fleet page still gets the full list, about 12 KB a second. Close pages you are
     not using. Without a card, Render pauses the service if the 5 GB runs out, until the
     next month.
   - Build minutes: 500 a month; a deploy takes about 3.
