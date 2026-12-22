@@ -29,6 +29,7 @@ from pathlib import Path
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
@@ -111,6 +112,10 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
+# The 1 s state poll is about 100 KB of JSON with real roads; compressed it is about 20 KB.
+# Free hosts meter bandwidth (Render: 5 GB a month), so this matters. Server-sent events
+# (text/event-stream) are never compressed, so alert push is not delayed.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
 
 
 @app.middleware("http")
