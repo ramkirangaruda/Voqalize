@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Saathi phone test</title>
+<style>
+  body{font:15px/1.4 system-ui,sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#111}
+  h1{font-size:18px;margin:4px 0 10px} h2{font-size:15px;margin:0 0 6px}
+  section{background:#fff;border-radius:10px;padding:10px 12px;margin:0 0 10px;box-shadow:0 1px 2px #0002}
+  button{font:inherit;padding:9px 12px;margin:3px 4px 3px 0;border:0;border-radius:8px;background:#0a7d4f;color:#fff}
+  button.sec{background:#e4e7ec;color:#111}
+  input,select{font:inherit;padding:8px;width:100%;box-sizing:border-box;border:1px solid #bbb;border-radius:8px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;font-variant-numeric:tabular-nums}
+  .ok{color:#0a7d4f;font-weight:600}.bad{color:#c0262d;font-weight:600}
+  pre{white-space:pre-wrap;background:#111;color:#cfe;padding:8px;border-radius:8px;font-size:12px;max-height:200px;overflow:auto}
+  #meter{height:10px;background:#ddd;border-radius:5px;overflow:hidden}#meter i{display:block;height:100%;width:0;background:#0a7d4f}
+</style>
+</head>
+<body>
+<h1>Highway Saathi — phone test <small style="font-weight:400;color:#666">build 3</small></h1>
+
+<section>
+  <h2>1. Server</h2>
+  <input id="base" placeholder="https://your-server-address" inputmode="url" />
+  <button id="check">Check server</button>
+  <div id="serverOut"></div>
+</section>
+
+<section>
+  <h2>2. GPS (keeps running with the screen off)</h2>
+  <button id="gpsStart">Start tracking</button><button id="gpsStop" class="sec">Stop</button>
+  <div class="kv" id="gps"></div>
+  <p style="margin:6px 0 0;font-size:13px">Start, then lock the phone for 2 minutes and unlock it. “Longest gap” shows whether fixes kept coming.</p>
+</section>
+
+<section>
+  <h2>3. Microphone</h2>
+  <button id="micStart">Test microphone</button>
+  <div id="meter"><i></i></div><div id="micOut"></div>
+</section>
+
+<section>
+  <h2>4. Voice call with the agent</h2>
+  <select id="lang"><option value="en">English</option><option value="hi">हिन्दी</option><option value="ta">தமிழ்</option><option value="kn">ಕನ್ನಡ</option></select>
+  <button id="voiceStart">Start voice call</button><button id="voiceStop" class="sec">End call</button>
+  <p style="margin:4px 0;font-size:13px">If calls drop, try once with GPS stopped (section 2 “Stop”) and once with it running, and note which.</p>
+  <div id="voiceOut"></div>
+</section>
+
+<section>
+  <h2>5. Phone's own voice (fallback for alerts)</h2>
+  <button data-tts="en-IN|Heads up, low bridge in two kilometres.">English</button>
+  <button data-tts="hi-IN|ध्यान दीजिए, दो किलोमीटर पर नीचा पुल है।">हिन्दी</button>
+  <button data-tts="ta-IN|கவனம், இரண்டு கிலோமீட்டரில் தாழ்வான பாலம்.">தமிழ்</button>
+  <button data-tts="kn-IN|ಎಚ್ಚರ, ಎರಡು ಕಿಲೋಮೀಟರ್‌ನಲ್ಲಿ ಕಡಿಮೆ ಎತ್ತರದ ಸೇತುವೆ.">ಕನ್ನಡ</button>
+  <div id="ttsOut"></div>
+</section>
+
+<section>
+  <h2>Report</h2>
+  <button id="report">Make report</button>
+  <pre id="reportOut">Tap “Make report”, then copy this text and paste it to Claude.</pre>
+</section>
+<script type="module" src="spike.js"></script>
+</body>
+</html>

@@ -1,0 +1,42 @@
+name: Build Android APK
+
+# Builds a debug-signed APK you can install on a phone (Settings: allow "install unknown apps").
+# Free for public repositories. Run it from the Actions tab ("Run workflow"), or push a change
+# under android-app/, frontend/ or this file. The APK is attached to the run as "highway-saathi-apk".
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "android-app/**"
+      - "frontend/static/agent.js"
+      - "frontend/static/vendor/voice.js"
+      - ".github/workflows/android-apk.yml"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: android-app/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: npm ci
+      - run: npm run sync
+      - name: Build debug APK
+        working-directory: android-app/android
+        run: ./gradlew --no-daemon assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: highway-saathi-apk
+          path: android-app/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
