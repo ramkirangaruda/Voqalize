@@ -120,7 +120,7 @@ $("micStart").onclick = async () => {
 let agent = null;
 $("voiceStart").onclick = async () => {
   base();
-  const { Agent } = await import("./agent.js");
+  const { Agent } = await import("/static/agent.js");
   const lang = $("lang").value;
   const t0 = performance.now();
   agent = new Agent({

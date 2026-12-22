@@ -8,8 +8,7 @@ on:
   push:
     paths:
       - "android-app/**"
-      - "frontend/static/agent.js"
-      - "frontend/static/vendor/voice.js"
+      - "frontend/**"
       - ".github/workflows/android-apk.yml"
 
 jobs:

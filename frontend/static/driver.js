@@ -211,11 +211,34 @@ function destName(v) {
   return v?.destination?.name || "your destination";
 }
 
+// The phone's signal, said plainly. Hidden when the truck is simulated.
+function renderGps(g) {
+  const el = $("gpsChip");
+  const native = window.SaathiNative?.state;
+  document.body.classList.toggle("real-gps", !!g && g.source === "gps");
+  if (!g || g.source !== "gps") {
+    el.hidden = !native;
+    if (native) {
+      el.className = "pill gps warn";
+      el.textContent = native.running ? "Waiting for GPS" : "GPS off";
+    }
+    return;
+  }
+  el.hidden = false;
+  const queued = native?.queued ? ` · ${native.queued} saved` : "";
+  if (g.status === "waiting") [el.className, el.textContent] = ["pill gps warn", "Waiting for GPS"];
+  else if (g.status === "stale") [el.className, el.textContent] = ["pill gps bad", "No GPS signal" + queued];
+  else if (g.status === "off_route") [el.className, el.textContent] = ["pill gps warn", "Off route" + queued];
+  else if (g.status === "off_network") [el.className, el.textContent] = ["pill gps warn", "Off mapped roads" + queued];
+  else [el.className, el.textContent] = ["pill gps", `GPS ±${g.acc_m ?? "?"} m` + queued];
+}
+
 function renderMe(v) {
   me = v;
   $("destName").textContent = destName(v);
   $("destLabel").textContent = v.status === "idle" ? "Going to" : v.status === "arrived" ? "Arrived at" : "Driving to";
   setStatus(v.status);
+  renderGps(v.gps);
   renderSheet(v);
   drawRoute(v.route);
 }
@@ -532,6 +555,12 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 keepAwake();
+
+// In the Android app: real GPS from the phone, and the screen kept on while driving.
+if (window.SaathiNative) {
+  SaathiNative.startGps(truckId).catch((e) => console.warn("GPS did not start", e));
+  SaathiNative.keepAwake(true);
+}
 
 renderChips();
 poll().then(() => agent.greet());
