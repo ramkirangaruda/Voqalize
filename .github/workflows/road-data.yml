@@ -1,13 +1,14 @@
 name: Build road data
 
-# Downloads the real roads from OpenStreetMap (tools/fetch_osm.py) and publishes the result,
+# Builds the real roads from OpenStreetMap and publishes the result,
 # roads.json.gz, as an asset of the GitHub release "road-data". The hosted server downloads
 # it while it builds (tools/get_roads.py), so the big file never has to be committed.
 #
 # Run it from the Actions tab ("Run workflow") the first time and whenever the regions in
 # tools/fetch_osm.py change. It also refreshes itself on the 1st of every month.
-# Free for public repositories. Overpass tiles are cached between runs, so a re-run only
-# downloads what changed.
+# Free for public repositories. By default the data comes from Geofabrik's daily India
+# extracts (tools/osm_from_pbf.py, about 1.1 GB, a few minutes). The public Overpass servers
+# (tools/fetch_osm.py) are the alternative; they are often busy and refuse cloud machines.
 on:
   workflow_dispatch:
     inputs:
@@ -15,6 +16,11 @@ on:
         description: "Regions to download (comma list: ncr, blr)"
         default: "ncr,blr"
         required: true
+      source:
+        description: "Where to get OpenStreetMap data"
+        type: choice
+        options: [geofabrik, overpass]
+        default: geofabrik
       fresh:
         description: "Ignore cached Overpass tiles and download everything again"
         type: boolean
@@ -35,14 +41,26 @@ jobs:
     timeout-minutes: 120
     env:
       REGIONS: ${{ inputs.regions || 'ncr,blr' }}
+      SOURCE: ${{ inputs.source || 'geofabrik' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
+      - name: Install osmium
+        if: env.SOURCE == 'geofabrik'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q osmium-tool
+          pip install osmium
+
+      - name: Build roads from Geofabrik extracts
+        if: env.SOURCE == 'geofabrik'
+        run: python tools/osm_from_pbf.py --regions "$REGIONS"
+
       - name: Restore cached Overpass tiles
-        if: ${{ !inputs.fresh }}
+        if: env.SOURCE == 'overpass' && !inputs.fresh
         uses: actions/cache/restore@v4
         with:
           path: tools/.osm_cache
@@ -50,12 +68,13 @@ jobs:
           restore-keys: |
             osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-
 
-      - name: Download roads from OpenStreetMap
+      - name: Download roads from Overpass
+        if: env.SOURCE == 'overpass'
         # The road graph code is pure Python: no packages needed.
         run: python tools/fetch_osm.py --regions "$REGIONS"
 
       - name: Save Overpass tiles for next time
-        if: always()
+        if: always() && env.SOURCE == 'overpass'
         uses: actions/cache/save@v4
         with:
           path: tools/.osm_cache
