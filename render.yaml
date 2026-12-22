@@ -1,14 +1,46 @@
+# Render Blueprint: the Highway Saathi server and its live-state store, both on Render's
+# free plan (no card needed for free instances). Step-by-step setup: docs/DEPLOY.md.
+#
+# Postgres (with PostGIS) is NOT created here: Render's free Postgres is deleted 30 days
+# after creation. Use a free Neon database and paste its URL as DATABASE_URL.
 services:
   - type: web
     name: highway-saathi
     runtime: python
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    plan: free
+    region: singapore          # closest Render region to India
+    buildCommand: pip install -r backend/requirements.txt && python tools/get_roads.py
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips '*'
     healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    buildFilter:
+      # The Android app, docs and workflows don't change the server: don't spend build minutes on them.
+      ignoredPaths:
+        - android-app/**
+        - docs/**
+        - "**/*.md"
+        - .github/**
+        - backend/tests/**
     envVars:
       - key: PYTHON_VERSION
         value: 3.12.8
+      # Real roads, built by the "Build road data" workflow (see docs/DEPLOY.md).
+      - key: ROADS_URL
+        value: https://github.com/ramkirangaruda/voqalize/releases/download/road-data/roads.json.gz
+      # Ping our own public URL so the free instance never sleeps (the voice brain needs it up).
+      - key: KEEP_AWAKE
+        value: "1"
+      - key: TZ
+        value: Asia/Kolkata
+      # Live state (positions, alert queues). Plain redis:// inside Render's private network.
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: highway-saathi-live
+          property: connectionString
+      # Secrets: Render asks for these when you first create the Blueprint.
+      - key: DATABASE_URL          # Neon connection string, postgresql://...?sslmode=require
+        sync: false
       - key: VOQALIZE_AGENT_ID
         sync: false
       - key: VOQALIZE_SECRET_KEY
@@ -17,3 +49,10 @@ services:
         sync: false
       - key: VOQALIZE_AGENT_SECRET
         sync: false
+
+  - type: keyvalue
+    name: highway-saathi-live
+    plan: free
+    region: singapore
+    maxmemoryPolicy: allkeys-lru   # it is a cache of live state: drop the oldest if full
+    ipAllowList: []                # private network only: nothing outside Render can connect
