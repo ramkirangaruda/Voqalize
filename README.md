@@ -1,10 +1,56 @@
 # Highway Saathi
 
-A voice-first co-pilot for Indian truck drivers, plus a fleet desk the manager can
-talk to. Built with [Voqalize](https://voqalize.com) in-app agents for the Voqalize
-Buildathon.
+**A voice co-pilot for Indian truck drivers that turns one driver's spoken warning into a
+safer route for every truck behind them.** Built on [Voqalize](https://voqalize.com) in-app
+voice agents for the Voqalize Buildathon (December 2026 to January 2027).
 
-Drivers speak Hindi, Tamil, Kannada or English. Saathi:
+> यहाँ साढ़े तीन मीटर का पुल है।
+> *"There's a three-and-a-half metre bridge here."*
+>
+> One Hindi sentence from Ramesh near Bawana becomes a pin on every map. Moments later
+> Murugan's 3.6 m truck, behind him on the same road, hears a warning in Tamil and is
+> rerouted before he reaches the bridge. Ramesh's own 3.4 m truck fits, so he carries on.
+
+## Why this matters
+
+- India recorded **4,80,583 road accidents and 1,72,890 deaths in 2023**, the highest
+  ever, and national highways carried 35.8% of fatal crashes
+  ([MoRTH, Road Accidents in India 2023](https://morth.nic.in/sites/default/files/Road-Accident-in-India-2023-Publications.pdf),
+  [summary](https://www.business-standard.com/india-news/road-accidents-up-4-2-in-2023-172k-lives-lost-despite-safety-push-125082901336_1.html)).
+- Truck drivers work about **12 hours and 417 km a day**, and almost half say they drive
+  while sleepy ([SaveLIFE Foundation survey of 1,217 drivers, 2020](https://www.autocarpro.in/news-national/most-truck-drivers-in-india-are-sleep-deprived-compromise-road-safety-savelifeshardhitting-report-55710)).
+  A driver like that cannot read a screen or type, and many prefer their own language to
+  English.
+- Car maps do not know a truck's height or weight. Low bridges, weight limits and city
+  truck-entry hours are mostly missing from open map data in India, and the people who know
+  where they are are the drivers who just passed them.
+
+Highway Saathi gives those drivers a co-pilot they talk to, in Hindi, Tamil, Kannada or
+English, and gives what they say back to every other truck on the road.
+
+## What makes it different
+
+1. **Voice is the input, not just the output.** The headline feature is crowd reporting by
+   voice: a spoken sentence in any of four languages becomes a structured restriction (kind,
+   limit, location), is read back for a yes, saved once, and shown on every map. Nobody types.
+2. **One report, many trucks, many languages.** The report is stored once. Each affected
+   truck is checked against its own height, weight and axle load, and only the trucks that
+   cannot pass are warned and rerouted, each in its driver's language.
+3. **The agent speaks up first.** A Voqalize agent normally answers only after the user
+   speaks. Saathi's page watches the shared state and, when a restriction appears ahead,
+   plays a chime and hands the agent a typed event so it explains the danger out loud
+   without being asked.
+4. **The screen moves with the voice.** Every reply carries typed Voqalize actions
+   (`show_route`, `show_warning`, `confirm_report`, `add_hazard_pin`, `fleet_filter`) so
+   the route, the pin and the warning card appear as the agent says them.
+5. **One brain, two roles.** The same agent is the driver's co-pilot and the fleet
+   manager's desk ("which trucks had warnings?", "डीज़ल कितना लगा?"), filtering the
+   dashboard as it answers.
+6. **Safety logic is not left to a language model.** Restriction checks, rerouting and
+   saving are deterministic rules that are tested and repeatable. An optional language
+   model only fills in small talk and can never reroute or save.
+
+## What it does today
 
 - **Takes a truck to any destination, and re-plans when the destination changes.**
   The driver types or says a place ("take me to Hosur", "जयपुर जाना है",
@@ -19,10 +65,22 @@ Drivers speak Hindi, Tamil, Kannada or English. Saathi:
 - **Reroutes the trucks a report affects, in their own language.** A 3.6 m truck
   behind the reporter hears a Tamil warning and gets a new route; a 3.4 m truck
   that fits carries on.
+- **Asks passing drivers to keep reports honest.** Near a driver-reported hazard it asks
+  "still there, or gone?", and enough "gone" votes take the pin off every map.
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
-  warnings, driver reports, where each truck is. The dashboard filters as it speaks.
+  warnings, driver reports. The dashboard filters as it speaks.
+- **Is coming to a phone.** An Android test app (Capacitor, built free on GitHub Actions)
+  already reads real GPS with the screen off, holds a Voqalize voice call and speaks with
+  the phone's own voice as a fallback. The full driver view joins it next (see below).
+
+## Submission material
+
+- Demo video script and shot list: [docs/demo-script.md](docs/demo-script.md)
+- Native-speaker wording review (Hindi, Tamil, Kannada):
+  [docs/wording-review/](docs/wording-review/)
+- What is real and what is simulated: [below](#what-is-real-and-what-is-simulated)
 
 ## Try it
 
@@ -202,20 +260,25 @@ Not done: embeddings or free-text semantic search, and expiring old reports.
 
 ## What is real and what is simulated
 
-- Real: the Voqalize voice pipeline (once keys are set), the multilingual intent
-  handling, the truck-aware router, the shared restriction store, rerouting, place
-  search, and the dashboard numbers computed from the store.
-- Real, once you run `tools/fetch_osm.py`: the roads, and every restriction that
-  OpenStreetMap records (see the gaps above). Without that file the app uses a
-  hand-drawn 14-junction Delhi NCR network that is not survey data.
-- Illustrative: the preloaded sample reports (four on the demo network, three in
-  Bengaluru) and the two city truck-hour rules. They are labelled "sample" on screen.
-- Simulated: truck movement (sped up, adjustable), the lane-drift signal, and the
-  previous week of trips on the dashboard. Diesel is an estimate from assumed
-  mileage per truck and ₹90 per litre. Axle loads and the Bengaluru truck T4 are made up.
-- Approximate: built-in place coordinates are town or area centres, good enough to pick
-  a road, not a loading dock.
-- Hindi, Tamil and Kannada wording should get a native speaker's review before a public demo.
+We would rather a judge trust a smaller claim than doubt a bigger one.
+
+| Part | Status |
+|---|---|
+| Voqalize voice call (speech in, speech out, screen actions) | **Real**, once the Voqalize keys are set. Without keys the same code runs in text mode. |
+| Understanding Hindi, Tamil, Kannada and English | **Real**, keyword rules in all four scripts plus romanised Hindi. Not a language model, so phrasing outside the word lists falls back to "say that again". |
+| Truck-aware routing (height, weight, axle load, truck bans, time windows) | **Real** code, A\* over a road graph. |
+| Roads | **Real OpenStreetMap roads** after `tools/fetch_osm.py` has been run. Without that file the app uses a hand-drawn 14-junction Delhi NCR network that is not survey data, and the Bengaluru truck (T4) is not available. |
+| Restrictions from OpenStreetMap | **Real tags**, but sparse: most Indian low bridges and truck bans are not mapped. |
+| Driver reports, voting, retrieval, rerouting other trucks | **Real**, stored in SQLite and shared between all pages. |
+| Preloaded sample reports (four in NCR, three in Bengaluru) and the two city truck-hour rules | **Illustrative**, labelled "sample" on screen. |
+| Truck movement on the demo | **Simulated** (sped up). The Android app and `tools/replay_gps.py` feed real or recorded GPS instead. |
+| Lane drift | **Simulated** signal. There is no camera or lane detection. |
+| Fleet history (last week's trips, km, warnings) | **Simulated**. Diesel is an estimate from assumed mileage per truck and ₹90 a litre. |
+| Truck dimensions, drivers and the T4 axle load | **Made up** for the demo. |
+| Place coordinates | **Approximate**: town or area centres, good enough to pick a road, not a loading dock. |
+| Hindi, Tamil and Kannada wording | Written by non-native speakers, **not yet reviewed**. The review sheet is in `docs/wording-review/`. |
+| Android app | **Working test build**, tried on one phone (Android 15). Not tested in a moving truck yet. |
+| Cab noise | **Not solved.** Voqalize has no documented noise suppression; we keep replies short and put details on screen. |
 
 ## Layout
 
