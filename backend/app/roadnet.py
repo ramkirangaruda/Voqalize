@@ -259,6 +259,64 @@ def load_graph(path: str) -> dict:
         return json.load(f)
 
 
+# ─── the same graph in the database ──────────────────────────────────────────
+
+
+def save_graph_db(graph: dict, db, set_id: str = "default") -> dict:
+    """Store a graph in the database (replacing the set with this id). On PostgreSQL every
+    edge also gets a PostGIS line, so roads can be queried in SQL."""
+    import time
+
+    for t in ("road_points", "road_edges", "road_nodes", "road_sets"):
+        db.execute(f"DELETE FROM {t} WHERE " + ("id" if t == "road_sets" else "set_id") + " = ?", (set_id,))
+    db.execute("INSERT INTO road_sets (id, meta, loaded_at) VALUES (?,?,?)", (set_id, json.dumps(graph.get("meta", {})), time.time()))
+    nodes = [(set_id, nid, p[0], p[1]) for nid, p in graph["nodes"].items()]
+    edges = [(set_id, e["id"], e["a"], e["b"], e.get("hw", ""), e.get("len", 0.0), json.dumps(e, separators=(",", ":"))) for e in graph["edges"]]
+    points = [(set_id, p["lat"], p["lng"], p["kind"], p["value"], p.get("note", "")) for p in graph.get("points", [])]
+    if db.kind == "postgres":
+        db.copy_rows("road_nodes", ["set_id", "id", "lat", "lng"], nodes)
+        db.copy_rows("road_edges", ["set_id", "id", "a", "b", "hw", "len_km", "props"], edges)
+        db.copy_rows("road_points", ["set_id", "lat", "lng", "kind", "value", "note"], points)
+        # Edge geometry: node a, the bends (via), node b.
+        db.execute(
+            """
+            UPDATE road_edges e SET geom = ST_SetSRID(ST_MakeLine(ARRAY(
+              SELECT ST_MakePoint(p.lng, p.lat) FROM (
+                SELECT 0 AS o, n.lng, n.lat FROM road_nodes n WHERE n.set_id = e.set_id AND n.id = e.a
+                UNION ALL
+                SELECT 1 + (v.ord)::int, (v.pt->>1)::float8, (v.pt->>0)::float8
+                  FROM jsonb_array_elements(COALESCE((e.props::jsonb)->'via', '[]'::jsonb)) WITH ORDINALITY AS v(pt, ord)
+                UNION ALL
+                SELECT 1000000, n.lng, n.lat FROM road_nodes n WHERE n.set_id = e.set_id AND n.id = e.b
+              ) p ORDER BY p.o)), 4326)
+            WHERE e.set_id = ?
+            """,
+            (set_id,),
+        )
+    else:
+        for t, cols, rows in (("road_nodes", 4, nodes), ("road_edges", 7, edges), ("road_points", 6, points)):
+            for r in rows:
+                db.execute(f"INSERT INTO {t} VALUES ({','.join('?' * cols)})", r)
+        db.commit()
+    return {"nodes": len(nodes), "edges": len(edges), "points": len(points)}
+
+
+def load_graph_db(db, set_id: str = "default") -> dict | None:
+    """The graph stored under ``set_id``, exactly as it was saved, or None if there is none."""
+    row = db.execute("SELECT meta FROM road_sets WHERE id = ?", (set_id,)).fetchone()
+    if row is None:
+        return None
+    return {
+        "meta": json.loads(row["meta"] or "{}"),
+        "nodes": {r["id"]: [r["lat"], r["lng"]] for r in db.execute("SELECT id, lat, lng FROM road_nodes WHERE set_id = ?", (set_id,)).fetchall()},
+        "edges": [json.loads(r["props"]) for r in db.execute("SELECT props FROM road_edges WHERE set_id = ? ORDER BY id", (set_id,)).fetchall()],
+        "points": [
+            {"lat": r["lat"], "lng": r["lng"], "kind": r["kind"], "value": r["value"], "note": r["note"]}
+            for r in db.execute("SELECT lat, lng, kind, value, note FROM road_points WHERE set_id = ?", (set_id,)).fetchall()
+        ],
+    }
+
+
 # ─── turning a saved graph into the objects the app routes over ──────────────
 
 

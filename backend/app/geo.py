@@ -544,8 +544,36 @@ def plan_route(origin, dest, truck: Truck, restrictions, heading: str | None = N
     return roadnet.plan(origin, dest, truck, restrictions, heading=heading, avoid=avoid, now=now)
 
 
+def use_db(url: str | None = None, set_id: str = "default") -> dict | None:
+    """Make the road network stored in the database the active one. None if there is none."""
+    from . import db as dbmod
+    from . import roadnet
+
+    d = dbmod.connect(url)
+    try:
+        graph = roadnet.load_graph_db(d, set_id)
+    finally:
+        d.close()
+    if graph is None:
+        return None
+    roadnet.install(graph)
+    return graph
+
+
 _sync_trucks()
 _autoload = default_roads_file()
+_db_url = os.environ.get("DATABASE_URL", "")
+if not _autoload and os.environ.get("ROADS_FILE") != "demo" and _db_url.startswith(("postgres://", "postgresql://")):
+    try:
+        if use_db(_db_url):
+            import logging
+
+            logging.getLogger("saathi").info("road network loaded from the database")
+    except Exception as exc:
+        import logging
+
+        logging.getLogger("saathi").warning("could not read roads from the database: %s; using the demo network", exc)
+        use_demo()
 if _autoload:
     try:
         use_file(_autoload)
