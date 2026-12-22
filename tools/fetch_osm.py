@@ -8,8 +8,8 @@
 The result is written to backend/data/roads.json.gz, which the app loads at start-up.
 It needs the internet only for this download. The app never calls Overpass while running.
 
-Be a good guest: this uses the public Overpass API (https://overpass-api.de), which is
-shared and rate limited. The script fetches one small area at a time, waits between
+Be a good guest: this uses the public Overpass API (https://overpass-api.de, with two
+public mirrors as fallbacks when it is busy), which is shared and rate limited. The script fetches one small area at a time, waits between
 requests, retries politely, and keeps every answer in tools/.osm_cache so that running it
 again does not download anything twice. The data is (c) OpenStreetMap contributors (ODbL).
 """
@@ -75,26 +75,46 @@ def tiles(bbox, size):
         lat += size
 
 
-def fetch(query: str, endpoint: str, cache_dir: str, user_agent: str, retries: int = 5) -> dict:
-    key = hashlib.sha1((endpoint + query).encode()).hexdigest()[:16]
-    path = os.path.join(cache_dir, key + ".json")
+PRIMARY = "https://overpass-api.de/api/interpreter"
+# Public Overpass servers with the same data. The main one is often busy (HTTP 429/502/504);
+# a tile that fails there is tried on the next one.
+MIRRORS = [
+    PRIMARY,
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+]
+
+
+def cache_path(query: str, cache_dir: str) -> str:
+    # Keyed on the main server whichever server answered, so a cache made before mirrors
+    # existed stays valid and a mirror's answer is reused like any other.
+    return os.path.join(cache_dir, hashlib.sha1((PRIMARY + query).encode()).hexdigest()[:16] + ".json")
+
+
+def fetch(query: str, endpoints: list[str], cache_dir: str, user_agent: str, retries: int = 8) -> dict:
+    path = cache_path(query, cache_dir)
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return json.load(f)
     data = urllib.parse.urlencode({"data": query}).encode()
     delay = 10
     for attempt in range(1, retries + 1):
+        endpoint = endpoints[(attempt - 1) % len(endpoints)]
         try:
             req = urllib.request.Request(endpoint, data=data, headers={"User-Agent": user_agent})
             with urllib.request.urlopen(req, timeout=300) as resp:
                 body = json.load(resp)
+            if body.get("remark") and "error" in str(body["remark"]).lower():
+                # Overpass reports timeouts and memory errors inside a 200 answer.
+                raise ValueError(f"server remark: {body['remark'][:120]}")
             os.makedirs(cache_dir, exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(body, f)
             return body
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError) as exc:
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError, ValueError) as exc:
             code = getattr(exc, "code", None)
-            print(f"    attempt {attempt}/{retries} failed ({code or exc}); waiting {delay}s", file=sys.stderr)
+            host = urllib.parse.urlparse(endpoint).hostname
+            print(f"    attempt {attempt}/{retries} on {host} failed ({code or exc}); waiting {delay}s", file=sys.stderr)
             if attempt == retries:
                 raise
             time.sleep(delay)
@@ -106,12 +126,14 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--regions", default="ncr,blr", help="comma list of: " + ", ".join(REGIONS))
     ap.add_argument("--out", default=os.path.join(os.path.dirname(HERE), "backend", "data", "roads.json.gz"))
-    ap.add_argument("--endpoint", default="https://overpass-api.de/api/interpreter")
+    ap.add_argument("--endpoint", default=",".join(MIRRORS),
+                    help="Overpass server(s) to use, comma separated, tried in turn when one fails")
     ap.add_argument("--cache", default=os.path.join(HERE, ".osm_cache"))
     ap.add_argument("--pause", type=float, default=5.0, help="seconds to wait between requests")
     ap.add_argument("--list", action="store_true")
     args = ap.parse_args()
 
+    endpoints = [e.strip() for e in args.endpoint.split(",") if e.strip()]
     names = [r.strip() for r in args.regions.split(",") if r.strip()]
     for n in names:
         if n not in REGIONS:
@@ -130,9 +152,9 @@ def main() -> int:
         print(f"[{n}] {label}")
         for tile in tiles(bbox, size):
             done += 1
-            cached = os.path.exists(os.path.join(args.cache, hashlib.sha1((args.endpoint + overpass_query(tile, classes)).encode()).hexdigest()[:16] + ".json"))
+            cached = os.path.exists(cache_path(overpass_query(tile, classes), args.cache))
             print(f"  tile {done}/{total} {tile}{' (cached)' if cached else ''}", flush=True)
-            body = fetch(overpass_query(tile, classes), args.endpoint, args.cache, ua)
+            body = fetch(overpass_query(tile, classes), endpoints, args.cache, ua)
             for el in body.get("elements", []):
                 elements[(el["type"], el["id"])] = el
             if not cached:

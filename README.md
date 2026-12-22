@@ -315,7 +315,10 @@ driver. The SDK's own suite also passes on what applies to a real brain:
 
 ## Deploy
 
-`render.yaml` deploys the server as one Render web service (Python 3.12). A
-`Dockerfile` is included for any other host. With Cortex the host needs no inbound
-WebSocket. On a free tier that sleeps when idle, open the site a minute before a
-demo so the brain reconnects.
+Free hosting, no card: the server on Render (Singapore), live state in Render Key Value,
+PostGIS on Neon, and the OpenStreetMap roads published by the **Build road data** workflow.
+`render.yaml` sets it all up; **[docs/DEPLOY.md](docs/DEPLOY.md)** has the one-time steps
+(about 20 minutes), the free-plan limits and a plan B for demo day. With Cortex the host needs
+no inbound WebSocket, and the server pings itself so the free plan never puts it to sleep.
+Check any running server from outside with `python tools/smoke_test.py https://<address>`.
+A `Dockerfile` is included for any other host.
