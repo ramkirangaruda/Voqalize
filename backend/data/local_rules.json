@@ -1,0 +1,35 @@
+{
+  "_readme": "City truck-entry rules the fleet can edit. These are SAMPLE rules for the demo, not official notifications: check the current order of the city traffic police before relying on them. A rule makes the router avoid the matching roads while its window is running (it still uses them if there is no other way, and says so). Fields: center and radius_km draw the zone; window is a daily no-trucks window in India time; min_gvw_t is the smallest truck it applies to; hw lists the OpenStreetMap road classes affected; exempt_ref_prefix and exempt_names keep through roads (highways, ring roads) free.",
+  "rules": [
+    {
+      "id": "BLR-DAY",
+      "name": "Bengaluru city: heavy trucks by day",
+      "city": "Bengaluru",
+      "center": [12.9716, 77.5946],
+      "radius_km": 13,
+      "window": "06:00-22:00",
+      "min_gvw_t": 12,
+      "hw": ["primary", "secondary", "tertiary"],
+      "exempt_ref_prefix": ["NH", "SH"],
+      "exempt_names": ["Outer Ring Road", "NICE", "Peripheral Ring Road", "Hosur Road", "Tumkur Road", "Mysore Road", "Bellary Road"],
+      "note": "Sample rule: heavy goods vehicles are kept off inner city roads by day. Not an official notification.",
+      "verified": false,
+      "enabled": true
+    },
+    {
+      "id": "NCR-DAY",
+      "name": "Delhi: heavy trucks by day",
+      "city": "Delhi",
+      "center": [28.6139, 77.2090],
+      "radius_km": 16,
+      "window": "06:00-22:00",
+      "min_gvw_t": 12,
+      "hw": ["secondary", "tertiary"],
+      "exempt_ref_prefix": ["NH", "SH"],
+      "exempt_names": ["Outer Ring Road", "Ring Road", "UER", "Dwarka Expressway", "KMP"],
+      "note": "Sample rule: heavy goods vehicles are kept off inner city roads by day. Not an official notification.",
+      "verified": false,
+      "enabled": true
+    }
+  ]
+}
