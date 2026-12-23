@@ -356,7 +356,14 @@ class Route:
             "main_roads": self.main_roads(),
             "toll_km": round(self.toll_km, 1),
             "zones": self.zones,
+            "steps": self.steps(),
         }
+
+    def steps(self) -> list[dict]:
+        """Turn-by-turn steps (see guidance.py), worked out once per route."""
+        from . import guidance
+
+        return guidance.steps(self)
 
 
 def build_route(steps: list[tuple[str, bool]], head: list[tuple[float, float]] | None = None, head_edge: str | None = None) -> Route:
@@ -526,6 +533,9 @@ def reset_caches() -> None:
     PROFILES = {}
     INDEX = None
     ADJ = None
+    from . import guidance
+
+    guidance.reset()
     _sync_trucks()
 
 
