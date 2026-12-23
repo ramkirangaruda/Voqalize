@@ -13,6 +13,7 @@ import json
 import math
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -403,12 +404,32 @@ class Store:
                 "km": round(lt.route.km, 1),
                 "minutes": round(lt.route.hours * 60),
                 "new_roads": lt.route.roads,
-                "main_roads": lt.route.roads_by_km[:3],
+                "main_roads": lt.route.main_roads(),
                 "toll_km": round(lt.route.toll_km, 1),
             }
 
-    def restrictions_on_route(self, truck_id: str, ahead_only: bool = True) -> list[tuple[Restriction, float]]:
-        """Restrictions on the truck's current route, with km from the truck, nearest first."""
+    # Two reports of the same kind and limit this close together along the route are one thing
+    # on the road: OpenStreetMap often maps a bridge's clearance on both carriageways, or on two
+    # ways split under it, and two drivers can report the same pothole a few metres apart.
+    TWIN_KM = 0.3
+
+    @classmethod
+    def distinct(cls, items: list[tuple[Restriction, float]]) -> list[tuple[Restriction, float]]:
+        """Drop the later of any two same-kind, same-limit items within TWIN_KM of each other
+        (the list is nearest first). A driver report wins over a map item it duplicates."""
+        out: list[tuple[Restriction, float]] = []
+        for r, d in items:
+            twin = next((i for i, (x, dx) in enumerate(out) if x.kind == r.kind and x.value == r.value and abs(dx - d) <= cls.TWIN_KM), None)
+            if twin is None:
+                out.append((r, d))
+            elif out[twin][0].source == "osm" and r.source != "osm":
+                out[twin] = (r, d)
+        return out
+
+    def restrictions_on_route(self, truck_id: str, ahead_only: bool = True, distinct: bool = False) -> list[tuple[Restriction, float]]:
+        """Restrictions on the truck's current route, with km from the truck, nearest first.
+        ``distinct`` folds duplicates into one (see ``distinct``): use it for anything a driver
+        hears or reads, and the full list for routing and lookups by id."""
         with self.lock:
             lt = self.trucks[truck_id]
             if lt.route is None:
@@ -425,7 +446,8 @@ class Store:
                 if ahead_only and k <= lt.km + 0.05:
                     continue
                 out.append((r, k - lt.km))
-            return sorted(out, key=lambda x: x[1])
+            out.sort(key=lambda x: x[1])
+            return self.distinct(out) if distinct else out
 
     def blocking_ahead(self, truck_id: str) -> list[tuple[Restriction, float]]:
         t = TRUCKS[truck_id]
@@ -471,7 +493,7 @@ class Store:
                     "blockers": [r.id for r in blockers],
                     "old_roads": old.roads if old else [],
                     "new_roads": new.roads,
-                    "main_roads": new.roads_by_km[:3],
+                    "main_roads": new.main_roads(),
                     "toll_km": round(new.toll_km, 1),
                     "km": round(new.km, 1),
                     "minutes": round(new.hours * 60),
@@ -512,7 +534,7 @@ class Store:
                     (lt.trip_id, truck_id, time.time(), None, 0.0, 0, json.dumps(lt.route.roads if lt.route else []), "live"),
                 )
                 self.db.commit()
-                self.log(truck_id, "trip_start", {"roads": lt.route.roads if lt.route else []})
+                self.log(truck_id, "trip_start", {"roads": lt.route.main_roads() if lt.route else []})
             if lt.status != "held":
                 lt.status = "driving"
             self._persist(lt, force=True)
@@ -588,21 +610,28 @@ class Store:
                 lt.planned_from = (pos["lat"], pos["lng"])
             logger.info("restored the trip of {} to {}", tid, dest.name)
 
-    def _alert_blocked(self, lt: LiveTruck, r: Restriction, d: float) -> None:
+    @classmethod
+    def _twins(cls, items: list[tuple[Restriction, float]], r: Restriction, d: float) -> list[str]:
+        """Ids of the items that are the same thing on the road as ``r`` (see ``distinct``)."""
+        return [x.id for x, dx in items if x.id != r.id and x.kind == r.kind and x.value == r.value and abs(dx - d) <= cls.TWIN_KM]
+
+    def _alert_blocked(self, lt: LiveTruck, r: Restriction, d: float, twins: list[str] = ()) -> None:
         key = f"blocked:{r.id}"
         if key not in lt.alerted:
-            lt.alerted.add(key)
+            # One warning for one bridge, however many times the map records it.
+            lt.alerted.update([key, *(f"blocked:{t}" for t in twins)])
             self._alert(lt, "blocked", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} ahead blocks this truck")
             lt.warnings += 1
             self.log(lt.truck.id, "restriction_alert", {"restriction": r.id, "km_ahead": round(d, 1)})
 
     def _alert_approach(self, lt: LiveTruck) -> None:
-        for r, d in self.restrictions_on_route(lt.truck.id):
+        items = self.restrictions_on_route(lt.truck.id)
+        for r, d in items:
             key = f"approach:{r.id}"
             if r.reported_by == lt.truck.id:
                 continue
             if not r.blocks(lt.truck) and d <= APPROACH_KM and key not in lt.alerted:
-                lt.alerted.add(key)
+                lt.alerted.update([key, *(f"approach:{t}" for t in self._twins(items, r, d))])
                 self._alert(lt, "approach", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} in {d:.1f} km")
 
     # ─── real GPS ─────────────────────────────────────────────────────
@@ -639,8 +668,9 @@ class Store:
                         lt.gps.status = "on_route"
                 elif d.km is not None:
                     lt.km = d.km
-                    for r, dist in self.blocking_ahead(truck_id):
-                        self._alert_blocked(lt, r, dist)
+                    blocking = self.blocking_ahead(truck_id)
+                    for r, dist in blocking:
+                        self._alert_blocked(lt, r, dist, self._twins(blocking, r, dist))
                     self._alert_approach(lt)
                     if d.arrived and lt.status != "arrived":
                         self._finish(lt)
@@ -702,8 +732,9 @@ class Store:
                 speed = self._speed_at(lt)
                 step = speed * dt * self.sim_factor / 3600.0
                 # Hold short of anything this truck cannot pass.
-                for r, d in self.blocking_ahead(lt.truck.id):
-                    self._alert_blocked(lt, r, d)
+                blocking = self.blocking_ahead(lt.truck.id)
+                for r, d in blocking:
+                    self._alert_blocked(lt, r, d, self._twins(blocking, r, d))
                     if d - step < 0.4:
                         step = max(0.0, d - 0.4)
                         if lt.status != "held":
@@ -876,13 +907,10 @@ class Store:
         span = r.edge_at(lt.km)
         if span:
             out["road"] = EDGES[span[0]].road
-            for eid, k0, k1 in r.spans:
-                if k0 >= span[2] - 1e-6 and EDGES[eid].road != out["road"]:
-                    out["then"] = {"road": EDGES[eid].road, "km": round(max(0.0, k0 - lt.km), 1)}
-                    break
+            out["then"] = self._next_road(r, span, lt.km)
         remaining = max(0.0, r.km - lt.km)
         out["eta_min"] = round(r.hours * 60 * (remaining / r.km)) if r.km else 0
-        for rest, d in self.restrictions_on_route(lt.truck.id)[:3]:
+        for rest, d in self.restrictions_on_route(lt.truck.id, distinct=True)[:3]:
             out["ahead"].append(
                 {
                     "id": rest.id,
@@ -896,6 +924,37 @@ class Store:
                 }
             )
         return out
+
+    # Flyovers, underpasses and bridges carry their own OpenStreetMap name for a few hundred
+    # metres, but the driver stays on the same road: they are not a change of road.
+    _STRUCTURE = re.compile(r"\b(flyover|underpass|overpass|bridge|elevated|subway)\b", re.I)
+
+    @classmethod
+    def _next_road(cls, r: Route, span: tuple[str, float, float], km: float) -> dict | None:
+        """The next road worth announcing: a different road (by name or highway number) that the
+        route stays on for at least 300 m. Slip roads, unnamed links and flyovers on the same
+        road are skipped, so the card does not say "Then Local road in 0.1 km"."""
+        def plain(label: str, length: float) -> bool:
+            return label not in Route.GENERIC and not (cls._STRUCTURE.search(label) and length < 3.0)
+
+        here = None  # the road the truck is on, ignoring a flyover or link it is crossing now
+        runs: list[list] = []  # [key, label, start km, length km] from the truck onwards
+        for eid, k0, k1 in r.spans:
+            e = EDGES[eid]
+            key = geo.road_key(e.road, e.ref)
+            if k0 < span[2] - 1e-6:
+                if plain(e.road, 0.0):
+                    here = key
+                continue
+            if runs and runs[-1][0] == key:
+                runs[-1][3] += k1 - k0
+            else:
+                runs.append([key, e.road, k0, k1 - k0])
+        for key, label, k0, length in runs:
+            if key == here or length < 0.3 or not plain(label, length):
+                continue
+            return {"road": label, "km": round(max(0.0, k0 - km), 1)}
+        return None
 
     OSM_PIN_KM = 2.0
     OSM_PIN_CAP = 250
