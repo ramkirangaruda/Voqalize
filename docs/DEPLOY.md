@@ -4,6 +4,13 @@ This puts the server on a stable `https://` address that the Android app, the we
 the Voqalize voice agent can all reach. Everything here is on free plans that do not ask for
 a card. Nothing costs money, and nothing turns into a paid plan by itself.
 
+**Status (23 Dec 2026): live** at <https://highway-saathi.onrender.com>, with the Neon
+database (project `voqalize`, Singapore, PostGIS on), Render Key Value
+`highway-saathi-live`, and both regions' roads (120,853 road pieces). `/healthz` answers
+`"version": "0.4.0", "roads": "osm", "database": "postgres", "live": "redis"`. The Android
+app uses this address by default. Steps 1 to 4 below are done; they stay here in case it
+ever has to be set up again.
+
 | Piece | Where | Free plan | Why this one |
 |---|---|---|---|
 | Server (FastAPI, brain, roads) | Render web service, Singapore | 512 MB, 0.1 CPU, 750 h a month | No card for free instances, `https`, WebSockets and server-sent events work, deploys on every push |
@@ -34,7 +41,7 @@ each month. It ran successfully on 22 Dec 2026.
 
 1. Go to <https://neon.com> and **Sign up** with GitHub. If any page asks for a card, stop
    and tell Claude: the server works without a database (it then keeps data in memory).
-2. Create a project: name `highway-saathi`, Postgres **17**, region **AWS Asia Pacific
+2. Create a project: any name (ours is `voqalize`), Postgres **17**, region **AWS Asia Pacific
    (Singapore)**.
 3. On the project dashboard click **Connect**. Turn **Connection pooling off** (the server
    keeps one direct connection) and copy the connection string. It looks like
@@ -46,8 +53,8 @@ You do not need to create tables or turn on PostGIS: the server does both when i
 ### 3. Server on Render
 
 1. Go to <https://render.com> and **Get Started** with GitHub. Allow Render to see the
-   `voqalize` repo (all repos or just this one).
-2. **New**, **Blueprint**, choose `ramkirangaruda/voqalize`, branch `main`. Render reads
+   `Voqalize` repo (all repos or just this one).
+2. **New**, **Blueprint**, choose `ramkirangaruda/Voqalize`, branch `main`. Render reads
    `render.yaml` and shows two free resources: the web service `highway-saathi` and the Key
    Value `highway-saathi-live`.
 3. It asks for the secret values. Paste:
@@ -83,14 +90,29 @@ your Render address to it.
 
 ### 6. The Android app
 
-Open the app, paste `https://<your-address>` as the server and tap the server check. It should
-say "Reached the server" and `roads: osm`.
+The app already has `https://highway-saathi.onrender.com` as its server (set in
+`android-app/app/index.html` as `LIVE`, and in the phone test page). It checks the server
+when it opens and should say "Connected. Version 0.4.0, roads: osm, database: postgres". If
+the server was asleep, the check waits about a minute and says so.
+
+To point it somewhere else (a laptop tunnel, or a new address if the Render service is ever
+recreated under another name), type the address in the server box and tap **Check server**.
+The app remembers it; **Use the live server** goes back to the default. If the hosted address
+itself changes for good, change `LIVE` in those two files and build a new APK.
+
+Get the APK: GitHub, **Actions**, **Build Android APK** (it runs by itself on every push that
+changes `android-app/` or `frontend/`), open the latest run, download **highway-saathi-apk**
+at the bottom, unzip it and install `app-debug.apk` (allow "install unknown apps"). APKs from
+version 0.3.0 on are all signed with the same key, so later ones install over it as an
+update. An older APK (0.2.0 or before) was signed with a random key: uninstall it first.
 
 ### 7. The backup wake-up ping (one minute)
 
 GitHub, this repo, **Settings**, **Secrets and variables**, **Actions**, **Variables** tab,
-**New repository variable**: name `SAATHI_URL`, value `https://<your-address>`. The
-**Keep server awake** workflow then pings it every 10 minutes. Before a demo you can also run
+**New repository variable**: name `SAATHI_URL`, value `https://highway-saathi.onrender.com`
+(a variable, not a secret: the workflow reads `vars.SAATHI_URL`). The
+**Keep server awake** workflow then pings it every 10 minutes. Check it once: **Actions**,
+**Keep server awake**, **Run workflow**; the run's log should end with the `/healthz` answer. Before a demo you can also run
 that workflow by hand to wake the server.
 
 ## How it stays awake
