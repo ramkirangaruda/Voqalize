@@ -1,5 +1,5 @@
-import { Agent } from "./agent.js?v=5";
-import { TRUCK_COLORS, drawNetwork, escapeHtml, hazardMarker, makeMap, truckMarker } from "./map.js?v=5";
+import { Agent } from "./agent.js?v=6";
+import { TRUCK_COLORS, blocksTruck, drawNetwork, escapeHtml, fanOutTrucks, HazardPins, makeMap, truckMarker } from "./map.js?v=6";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -30,10 +30,12 @@ const fmt = new Intl.NumberFormat("en-IN");
 const map = makeMap("fleetmap");
 if (regionKeys.length) map.setView(REGIONS[regionKeys[0]].slice(0, 2), REGIONS[regionKeys[0]][2]);
 drawNetwork(map, { paddingTopLeft: [400, 70], paddingBottomRight: [420, 20] });
-const hazardLayer = L.layerGroup().addTo(map);
+// A pin is red on the fleet map when it stops at least one of the fleet's trucks.
+const hazards = new HazardPins(map, { blocks: (r) => Object.values(data?.trucks_live || {}).some((t) => blocksTruck(r, t)) });
 const routeLayer = L.layerGroup().addTo(map);
 const truckLayer = L.layerGroup().addTo(map);
 const trucks = new Map();
+map.on("zoomend", () => fanOutTrucks(map, trucks));
 let filter = { ids: null, metric: "km", title: "All trucks · last 7 days" };
 let focus = null;
 let data = null;
@@ -89,17 +91,18 @@ function render() {
       m = truckMarker(tv).addTo(truckLayer).bindTooltip(`${id} · ${tv.driver}`, { direction: "top" });
       trucks.set(id, m);
     }
-    m.setLatLng([tv.lat, tv.lng]);
+    m.truePos = [tv.lat, tv.lng];
     m.setOpacity(filter.ids && !filter.ids.includes(id) ? 0.3 : 1);
   }
+  fanOutTrucks(map, trucks);
   routeLayer.clearLayers();
   for (const [id, tv] of Object.entries(data.trucks_live)) {
     if (!tv.route || tv.status === "idle") continue;
     if (filter.ids && !filter.ids.includes(id)) continue;
     L.polyline(tv.route.points, { color: TRUCK_COLORS[id], weight: focus === id ? 8 : 5, opacity: 0.9 }).addTo(routeLayer);
   }
-  hazardLayer.clearLayers();
-  for (const r of data.restrictions) hazardMarker(r, ["road_closed", "no_entry", "low_clearance", "weight_limit"].includes(r.kind)).addTo(hazardLayer);
+  if (pinsChanged) hazards.set(data.restrictions);
+  pinsChanged = false;
 
   $("events").innerHTML = data.events.length
     ? data.events
@@ -112,13 +115,13 @@ function describe(e) {
   const d = e.detail || {};
   switch (e.kind) {
     case "trip_start":
-      return `started a trip via ${escapeHtml((d.roads || []).join(" → "))}`;
+      return `started a trip via ${escapeHtml((d.roads || []).slice(0, 4).join(" → "))}`;
     case "trip_end":
       return `arrived, ${d.km} km`;
     case "hazard_report":
       return `reported <b>${escapeHtml(d.kind)}</b>${d.value != null ? " " + d.value : ""} by voice`;
     case "reroute":
-      return `rerouted around ${escapeHtml((d.blockers || []).join(", "))} → ${escapeHtml((d.new_roads || []).join(" → "))}`;
+      return `rerouted around ${escapeHtml((d.blockers || []).join(", "))} → ${escapeHtml((d.main_roads || d.new_roads || []).slice(0, 4).join(" → "))}`;
     case "lane_drift":
       return `lane drift ${escapeHtml(d.side)} (simulated)`;
     case "restriction_alert":
@@ -141,10 +144,19 @@ $("chart").addEventListener("mousemove", (e) => {
 $("chart").addEventListener("mouseleave", () => (tip.style.display = "none"));
 
 // Stats (7 days) and the live snapshot come from two endpoints.
+let pins = [];
+let pinsVersion = "";
+let pinsChanged = false;
 async function load() {
   try {
-    const [stats, live] = await Promise.all([fetch("/api/fleet").then((r) => r.json()), fetch("/api/state").then((r) => r.json())]);
-    data = { ...stats, trucks_live: live.trucks, restrictions: live.restrictions };
+    const [stats, live] = await Promise.all([fetch("/api/fleet").then((r) => r.json()), fetch(`/api/state?rv=${pinsVersion}`).then((r) => r.json())]);
+    // Pins come only when they changed since the version this page holds.
+    if (live.restrictions) {
+      pins = live.restrictions;
+      pinsVersion = live.rv;
+      pinsChanged = true;
+    }
+    data = { ...stats, trucks_live: live.trucks, restrictions: pins };
     render();
   } catch (e) {
     console.warn(e);
@@ -162,7 +174,8 @@ function addMsg(text, who) {
 
 const actions = {
   fleet_filter(p) {
-    filter = { ids: p.truck_ids.length === 3 ? null : p.truck_ids, metric: p.metric, title: p.title };
+    const all = Object.keys(data?.trucks_live || {});
+    filter = { ids: all.length && all.every((id) => p.truck_ids.includes(id)) ? null : p.truck_ids, metric: p.metric, title: p.title };
     focus = null;
     render();
   },

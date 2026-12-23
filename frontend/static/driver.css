@@ -36,7 +36,7 @@ body.drv { overflow: hidden; }
 
 .eta { display: flex; gap: 18px; align-items: baseline; margin-top: 12px; padding-top: 10px; border-top: 1px solid #e6e9ee; }
 .eta b { font-size: 22px; }
-.eta .truckchip { margin-left: auto; font-size: 12px; background: #eef1f5; border-radius: 999px; padding: 4px 10px; color: #333; }
+.eta .truckchip { margin-left: auto; font-size: 12px; background: #eef1f5; border-radius: 999px; padding: 4px 10px; color: #333; white-space: nowrap; }
 
 .ahead { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .ahead .item { display: flex; align-items: center; gap: 10px; background: #f4f6f9; border-radius: 12px; padding: 8px 10px; font-size: 15px; }

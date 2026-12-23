@@ -1,6 +1,6 @@
-import { Agent } from "./agent.js?v=5";
-import { AlertDelivery, openAlertStream } from "./alerts.js?v=5";
-import { blocksTruck, chime, drawNetwork, escapeHtml, hazardMarker, hazardTitle, HAZARD_ICON, makeMap, truckMarker } from "./map.js?v=5";
+import { Agent } from "./agent.js?v=6";
+import { AlertDelivery, openAlertStream } from "./alerts.js?v=6";
+import { blocksTruck, chime, drawNetwork, escapeHtml, HazardPins, hazardTitle, HAZARD_ICON, makeMap, truckMarker } from "./map.js?v=6";
 
 const qs = new URLSearchParams(location.search);
 // Which trucks exist depends on the road data loaded: Delhi NCR trucks T1-T3, Bengaluru truck T4.
@@ -54,9 +54,8 @@ const fitPad = () => ({
 drawNetwork(map, fitPad());
 const oldRouteLayer = L.layerGroup().addTo(map);
 const routeLayer = L.layerGroup().addTo(map);
-const hazardLayer = L.layerGroup().addTo(map);
+const hazards = new HazardPins(map, { blocks: (r) => blocksMe(r) });
 const truckLayer = L.layerGroup().addTo(map);
-const hazards = new Map();
 const trucks = new Map();
 let routeKey = "";
 let me = null;
@@ -92,23 +91,6 @@ function drawRoute(route) {
 
 function blocksMe(r) {
   return blocksTruck(r, me);
-}
-
-function drawHazards(list, fresh = new Set()) {
-  const live = new Set(list.map((r) => r.id));
-  for (const [id, h] of hazards) if (!live.has(id) && list.length) {
-    hazardLayer.removeLayer(h.marker);
-    hazards.delete(id);
-  }
-  for (const r of list) {
-    const key = `${r.id}:${blocksMe(r)}:${r.confirms}:${r.value}`;
-    const cur = hazards.get(r.id);
-    if (cur && cur.key === key) continue;
-    if (cur) hazardLayer.removeLayer(cur.marker);
-    const m = hazardMarker(r, blocksMe(r), fresh.has(r.id) || (!cur && hazards.size > 0 && r.source === "driver"));
-    m.addTo(hazardLayer);
-    hazards.set(r.id, { key, marker: m });
-  }
 }
 
 function drawTrucks(all) {
@@ -155,7 +137,8 @@ function renderSheet(v) {
   let main, sub, arrow = "⬆", arrowCls = "";
   if (v.status === "idle") {
     main = "Ready to go";
-    sub = v.route ? `Fastest legal route for your truck: ${v.route.roads.join(" → ")}` : "";
+    const via = (v.route && (v.route.main_roads || v.route.roads)) || [];
+    sub = v.route ? `Fastest legal route for your truck${via.length ? `, via ${via.join(" → ")}` : ""}` : "";
   } else if (v.status === "arrived") {
     main = "You have arrived";
     sub = destName(v);
@@ -195,7 +178,8 @@ function renderSheet(v) {
     .map((a) => {
       const src = a.source === "driver" ? (a.confirms > 1 ? `Confirmed by ${a.confirms} drivers` : "Reported by a driver") : a.source === "osm" ? "OpenStreetMap" : "Sample data";
       const vote = (a.source === "driver" || a.source === "osm") && a.km < 4 ? `<button class="mini" data-vote="${a.id}" data-still="1">Still there</button><button class="mini" data-vote="${a.id}" data-still="0">Gone</button>` : "";
-      return `<div class="item ${a.blocks ? "block" : ""}"><span class="ic">${HAZARD_ICON[a.kind] || "⚠️"}</span><span class="nm">${escapeHtml(hazardTitle(a))}<small>${src}${a.blocks ? " · your truck can't pass" : ""}</small></span>${vote}<span class="km">${a.km} km</span></div>`;
+      const fit = a.blocks ? " · your truck can't pass" : LIMITS.includes(a.kind) && a.value != null ? " · your truck fits" : "";
+      return `<div class="item ${a.blocks ? "block" : ""}"><span class="ic">${HAZARD_ICON[a.kind] || "⚠️"}</span><span class="nm">${escapeHtml(hazardTitle(a))}<small>${src}${fit}</small></span>${vote}<span class="km">${a.km} km</span></div>`;
     })
     .join("");
 }
@@ -206,6 +190,10 @@ $("ahead").addEventListener("click", async (e) => {
   b.disabled = true;
   await fetch(`/api/reports/${b.dataset.vote}/vote`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ truck_id: truckId, still_there: b.dataset.still === "1" }) });
 });
+
+// Limits a truck either fits under or not: the list says which, so "Low bridge 5 m" on a
+// 3.4 m truck reads as information, not as a warning.
+const LIMITS = ["low_clearance", "weight_limit", "axle_limit"];
 
 function destName(v) {
   return v?.destination?.name || "your destination";
@@ -404,7 +392,7 @@ const actions = {
     $("confirm").className = "";
   },
   add_hazard_pin(p) {
-    drawHazards([{ ...p, source: "driver", confirms: 1 }], new Set([p.id]));
+    hazards.add({ ...p, source: "driver", confirms: 1 });
     banner("info", "Saved for all drivers", hazardTitle(p));
   },
   set_language(p) {
@@ -494,7 +482,6 @@ $("sim").onchange = (e) =>
   fetch("/api/sim", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ factor: +e.target.value }) });
 
 // ── polling the shared state ───────────────────────────────
-let pins = [];
 let pinsVersion = "";
 async function poll() {
   let s;
@@ -506,8 +493,10 @@ async function poll() {
   $("sim").value = s.sim_factor;
   renderMe(s.me);
   drawTrucks(s.trucks);
-  if (s.restrictions) { pins = s.restrictions; pinsVersion = s.rv; }
-  drawHazards(pins);
+  if (s.restrictions) {
+    hazards.set(s.restrictions);
+    pinsVersion = s.rv;
+  }
   const alerts = s.me.alerts || [];
   if (lastAlert === null) {
     lastAlert = alerts.reduce((m, a) => Math.max(m, a.seq), 0);
