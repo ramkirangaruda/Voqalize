@@ -23,8 +23,9 @@
 
 <section>
   <label for="base">Server address</label>
-  <input id="base" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://…" />
+  <input id="base" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://highway-saathi.onrender.com" />
   <button class="sec" id="check">Check server</button>
+  <button class="sec" id="live" hidden>Use the live server</button>
   <div id="msg"></div>
 </section>
 
@@ -43,16 +44,30 @@
 <p><a href="phonetest.html">Phone test page</a> (GPS, microphone, voice checks)</p>
 <script>
   var $ = function (id) { return document.getElementById(id); };
+  // The hosted server (docs/DEPLOY.md). Used until someone types another address, for example
+  // a laptop on the same Wi-Fi or a Cloudflare tunnel address on demo day.
+  var LIVE = "https://highway-saathi.onrender.com";
   var q = new URLSearchParams(location.search);
   // The address can come in the link: …/index.html?server=https://example.com
   if (q.get("server")) localStorage.setItem("saathi-base", q.get("server").replace(/\/+$/, ""));
-  $("base").value = localStorage.getItem("saathi-base") || "";
+  $("base").value = localStorage.getItem("saathi-base") || LIVE;
   var trucks = [];
-  function base() { var v = $("base").value.trim().replace(/\/+$/, ""); localStorage.setItem("saathi-base", v); return v; }
+  function showLive() { $("live").hidden = $("base").value.trim().replace(/\/+$/, "") === LIVE; }
+  function base() {
+    var v = $("base").value.trim().replace(/\/+$/, "") || LIVE;
+    $("base").value = v; showLive();
+    localStorage.setItem("saathi-base", v);
+    return v;
+  }
   async function check() {
-    $("msg").textContent = "Checking…"; $("msg").className = "";
+    trucks = [];
+    $("msg").className = "";
+    // A free server that was asleep takes about a minute to start, so say so while waiting.
+    $("msg").textContent = "Checking…";
+    var slow = setTimeout(function () { $("msg").textContent = "Still checking. If the server was asleep it takes about a minute to wake up…"; }, 4000);
     try {
       var h = await (await fetch(base() + "/healthz", { cache: "no-store" })).json();
+      clearTimeout(slow);
       trucks = h.trucks || [];
       $("truck").innerHTML = trucks.map(function (t) { return "<option>" + t + "</option>"; }).join("");
       var last = localStorage.getItem("saathi-truck"); if (last && trucks.indexOf(last) >= 0) $("truck").value = last;
@@ -60,12 +75,16 @@
       $("msg").textContent = "Connected. Version " + h.version + ", roads: " + h.roads + ", database: " + (h.database || "?") + ".";
       return true;
     } catch (e) {
+      clearTimeout(slow);
       $("msg").className = "bad";
       $("msg").textContent = "Could not reach the server. Check the address and your internet.";
       return false;
     }
   }
   $("check").onclick = check;
+  $("live").onclick = function () { $("base").value = LIVE; check(); };
+  $("base").oninput = showLive;
+  showLive();
   function go(page) {
     if (!trucks.length) return check().then(function (ok) { if (ok) go(page); });
     localStorage.setItem("saathi-truck", $("truck").value);
@@ -75,7 +94,7 @@
   }
   $("driver").onclick = function () { go("driver.html"); };
   $("fleet").onclick = function () { go("fleet.html"); };
-  if ($("base").value) check();
+  check();
 </script>
 </body>
 </html>
