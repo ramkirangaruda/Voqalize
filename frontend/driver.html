@@ -2,105 +2,196 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#ffffff" />
   <title>Highway Saathi · Driver</title>
   <link rel="icon" href="/static/favicon.svg" />
-  <script src="/static/base.js?v=6"></script>
-  <link rel="stylesheet" href="/static/vendor/leaflet.css?v=6" />
-  <link rel="stylesheet" href="/static/style.css?v=6" />
-  <link rel="stylesheet" href="/static/driver.css?v=6" />
-  <script src="/static/vendor/leaflet.js?v=6"></script>
+  <script src="/static/base.js?v=7"></script>
+  <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css?v=7" />
+  <link rel="stylesheet" href="/static/style.css?v=7" />
+  <link rel="stylesheet" href="/static/driver.css?v=7" />
+  <script src="/static/vendor/maplibre/maplibre-gl.js?v=7"></script>
 </head>
-<body class="drv">
+<body class="drv mode-loading">
 <div id="map"></div>
 
-<!-- top: where to, who, status -->
-<header class="top">
-  <button class="round" id="menuBtn" aria-label="More">☰</button>
-  <button class="dest" id="destBtn" aria-label="Change destination">
-    <div class="small muted" id="destLabel">Driving to</div>
-    <b id="destName">…</b>
-  </button>
-  <span class="pills"><span class="pill" id="status">not started</span><span class="pill gps" id="gpsChip" hidden></span></span>
+<!-- ─── before a trip: search bar / route preview card ─────────────────── -->
+<header class="searchbar" id="searchbar">
+  <button class="sb-menu" id="menuBtn" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+  <button class="sb-field" id="searchBtn"><span class="sb-logo" aria-hidden="true">S</span><span id="searchText">Search here</span></button>
+  <button class="sb-mic" id="sbMic" aria-label="Talk to Saathi"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg></button>
+  <span class="sb-truck" id="truckBadge">T2</span>
 </header>
+
+<header class="tripcard" id="tripcard">
+  <button class="tc-back" id="tcMenu" aria-label="Menu"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+  <div class="tc-rows">
+    <button class="tc-row" id="tcFrom"><span class="tc-dot from"></span><span id="fromName">Your location</span></button>
+    <button class="tc-row" id="tcTo"><span class="tc-dot to"></span><span id="toName">…</span></button>
+  </div>
+  <span class="tc-truck" id="tcTruck">T2</span>
+</header>
+
+<!-- ─── during a trip: next turn ───────────────────────────────────────── -->
+<section class="turn" id="turn" aria-live="polite">
+  <div class="turn-main">
+    <div class="turn-arrow" id="turnArrow"></div>
+    <div class="turn-txt">
+      <div class="turn-dist" id="turnDist">–</div>
+      <div class="turn-road" id="turnRoad"></div>
+    </div>
+  </div>
+  <div class="turn-then" id="turnThen" hidden><span id="thenLabel">Then</span><span class="then-arrow" id="thenArrow"></span></div>
+</section>
+
+<!-- alerts and notices (under the top card) -->
 <div id="banner"><span class="icon">⚠️</span><div><div id="bannerTitle"></div><div class="body" id="bannerBody"></div></div></div>
+<div class="gpscard" id="gpsCard" hidden>
+  <div><b id="gpsCardTitle">Location is off</b><div class="small" id="gpsCardBody">Allow location so Saathi can guide you.</div></div>
+  <button class="pillbtn" id="gpsCardBtn">Allow</button>
+</div>
+<div class="netchip" id="netChip" hidden></div>
+
+<!-- right-hand round buttons -->
+<div class="fabs" id="fabs">
+  <button class="fab compass" id="compassBtn" aria-label="Compass"><svg viewBox="0 0 24 24" id="needle"><path d="M12 2l4 10h-8z" fill="#d93025"/><path d="M12 22l-4-10h8z" fill="#8a9099"/></svg></button>
+  <button class="fab" id="soundBtn" aria-label="Voice guidance"><svg viewBox="0 0 24 24" id="soundIcon"></svg></button>
+  <button class="fab" id="reportFab" aria-label="Report"><svg viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3Z" fill="#f9ab00" stroke="#b06000" stroke-width="1.2" stroke-linejoin="round"/><path d="M12 9v5m0 3v.01" stroke="#3c2a00" stroke-width="2.2" stroke-linecap="round"/><circle cx="19" cy="5" r="4.2" fill="#1a73e8"/><path d="M19 3v4M17 5h4" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  <button class="fab layers" id="themeFab" aria-label="Map theme"><svg viewBox="0 0 24 24"><path d="M12 3 2 8.5 12 14l10-5.5L12 3Z"/><path d="m2 13.5 10 5.5 10-5.5" fill="none"/></svg></button>
+</div>
+<button class="mic" id="micbtn" aria-label="Talk to Saathi">
+  <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
+</button>
+
+<!-- speed (left) and re-centre -->
+<div class="speedo" id="speedo"><b id="speedVal">0</b><span id="speedUnit">km/h</span></div>
+<button class="recentre" id="recentre" hidden><svg viewBox="0 0 24 24"><path d="M12 2 4.5 20.3l.7.7L12 18l6.8 3 .7-.7z"/></svg><span id="recentreText">Re-centre</span></button>
 
 <!-- what Saathi just said -->
 <div id="caption"><span id="captionText"></span></div>
 
-<!-- bottom card, like a navigation sheet -->
+<!-- hazard coming up (during a trip) -->
+<div class="hazcard" id="hazcard" hidden></div>
+
+<!-- ─── bottom sheet: route options (preview) / trip footer (driving) / arrived ── -->
 <section class="sheet" id="sheet">
-  <div class="instr">
-    <div class="arrow" id="arrow">⬆</div>
-    <div class="txt">
-      <div class="big" id="instrMain">Ready to go</div>
-      <div class="sub" id="instrSub">Tap Start, or say “सफ़र शुरू करो”</div>
+  <div class="grab" id="grab"></div>
+
+  <!-- preview: choose a route, then Start -->
+  <div class="pv" id="pv">
+    <div class="pv-head">
+      <div>
+        <div class="pv-time"><b id="pvTime">–</b> <span id="pvKm" class="muted"></span></div>
+        <div class="pv-sub" id="pvSub"></div>
+      </div>
+    </div>
+    <div class="options" id="options"></div>
+    <div class="pv-meta" id="pvMeta"></div>
+    <div class="pv-actions">
+      <button class="go" id="startBtn"><svg viewBox="0 0 24 24"><path d="M12 2 4.5 20.3l.7.7L12 18l6.8 3 .7-.7z"/></svg><span id="startText">Start</span></button>
+      <button class="ghost" id="stepsBtn"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span id="stepsText">Steps</span></button>
     </div>
   </div>
 
-  <div class="eta">
-    <div><b id="etaMin">–</b><span class="small muted"> min</span></div>
-    <div><b id="etaKm">–</b><span class="small muted"> km</span></div>
-    <div><b id="etaClock">–</b><span class="small muted"> arrive</span></div>
-    <div class="truckchip" id="truckchip">…</div>
+  <!-- driving: the trip footer -->
+  <div class="nv" id="nv">
+    <button class="nv-x" id="endBtn" aria-label="End navigation"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+    <div class="nv-eta" id="nvEta">
+      <div class="nv-min" id="nvMin">–</div>
+      <div class="nv-sub"><span id="nvKm">–</span> · <span id="nvClock">–</span></div>
+    </div>
+    <button class="nv-more" id="moreBtn" aria-label="More"><svg viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></svg></button>
+  </div>
+  <div class="nv-panel" id="nvPanel">
+    <div class="nv-route small muted" id="nvRoute"></div>
+    <div class="ahead-title" id="aheadTitle">Ahead on your route</div>
+    <div class="ahead" id="ahead"></div>
+    <div class="zonenote" id="zonenote"></div>
+    <div class="nv-actions">
+      <button class="tile" id="nvSteps"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span id="nvStepsText">Steps</span></button>
+      <button class="tile" id="reportBtn"><svg viewBox="0 0 24 24"><path d="M12 3 2 20h20L12 3Z"/><path d="M12 9v5m0 3v.01"/></svg><span id="reportText">Report</span></button>
+      <button class="tile" id="pauseBtn"><svg viewBox="0 0 24 24" id="pauseIcon"><path d="M8 5v14M16 5v14"/></svg><span id="pauseText">Pause</span></button>
+      <button class="tile danger" id="endBtn2"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg><span id="endText">End</span></button>
+    </div>
   </div>
 
-  <div class="ahead" id="ahead"></div>
-  <div class="zonenote" id="zonenote"></div>
-
-  <div class="actions">
-    <button class="act primary" id="startBtn"><span>▶</span>Start</button>
-    <button class="mic" id="micbtn" aria-label="Talk to Saathi">
-      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg>
-    </button>
-    <button class="act" id="reportBtn"><span>⚠️</span>Report</button>
+  <!-- arrived -->
+  <div class="ar" id="ar">
+    <div class="ar-icon"><svg viewBox="0 0 32 44" width="28" height="38"><path d="M16 1C7.7 1 1 7.6 1 15.8 1 27 16 43 16 43s15-16 15-27.2C31 7.6 24.3 1 16 1Z" fill="#d93025"/><circle cx="16" cy="16" r="5.5" fill="#7a0b0b"/></svg></div>
+    <div><div class="ar-title" id="arTitle">You have arrived</div><div class="muted" id="arName"></div></div>
+    <button class="go small" id="arDone">Done</button>
   </div>
   <div class="micsub small muted" id="micSub">Checking voice…</div>
 </section>
 
-<!-- pick a destination -->
-<div class="overlay" id="destSheet">
-  <div class="panelcard">
-    <div class="rowhead"><b id="destTitle">Where to?</b><button class="round sm" data-close>✕</button></div>
-    <input id="destInput" class="destinput" placeholder="Search a town, area or place" autocomplete="off" />
-    <div class="destlist" id="destList"></div>
-    <div class="muted small" id="destNote" style="margin-top:8px"></div>
+<!-- full-screen search -->
+<div class="search" id="search" hidden>
+  <div class="search-bar">
+    <button class="sb-menu" data-close aria-label="Back"><svg viewBox="0 0 24 24"><path d="M15 5 8 12l7 7"/></svg></button>
+    <input id="destInput" class="destinput" placeholder="Search a town, area or place" autocomplete="off" enterkeyhint="search" />
+    <button class="sb-mic" id="searchMic" aria-label="Say a place"><svg viewBox="0 0 24 24"><path d="M12 14a3 3 0 0 0 3-3V5a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg></button>
+  </div>
+  <div class="destlist" id="destList"></div>
+  <div class="muted small destnote" id="destNote"></div>
+</div>
+
+<!-- turn-by-turn list -->
+<div class="overlay" id="stepsSheet">
+  <div class="panelcard tall">
+    <div class="rowhead"><b id="stepsTitle">Steps</b><button class="round sm" data-close>✕</button></div>
+    <div class="steplist" id="stepList"></div>
   </div>
 </div>
 
 <!-- confirm a spoken report -->
 <div id="confirm">
   <h4 id="confirmTitle">Report hazard?</h4>
-  <div class="muted small">Saved at your location for every driver.</div>
+  <div class="muted small" id="confirmSub">Saved at your location for every driver.</div>
   <div class="btnrow">
     <button class="btn primary" id="confirmYes">Save</button>
     <button class="btn" id="confirmNo">Cancel</button>
   </div>
 </div>
 
+<!-- end navigation? -->
+<div class="overlay center" id="endSheet">
+  <div class="panelcard dialog">
+    <b id="endTitle">End navigation?</b>
+    <div class="btnrow end">
+      <button class="btn" id="endNo">Keep driving</button>
+      <button class="btn primary danger" id="endYes">End</button>
+    </div>
+  </div>
+</div>
+
 <!-- quick report: big icons -->
 <div class="overlay" id="reportSheet">
   <div class="panelcard">
-    <div class="rowhead"><b>Report what you see</b><button class="round sm" data-close>✕</button></div>
+    <div class="rowhead"><b id="reportTitle">Report what you see</b><button class="round sm" data-close>✕</button></div>
     <div class="grid" id="reportGrid"></div>
-    <div class="muted small" style="margin-top:8px">Or just say it: “यहाँ साढ़े तीन मीटर का पुल है”.</div>
+    <div class="muted small" style="margin-top:8px" id="reportHint">Or just say it: “यहाँ साढ़े तीन मीटर का पुल है”.</div>
   </div>
 </div>
 
 <!-- everything else, tucked away -->
 <aside class="drawer" id="drawer">
   <div class="rowhead"><b>Highway Saathi</b><button class="round sm" data-close>✕</button></div>
-  <div class="field"><label>Truck
-    <select id="truck"></select></label>
+  <div class="field">
+    <label>Truck <select id="truck"></select></label>
     <label>Language
-    <select id="lang">
-      <option value="hi">हिंदी</option>
-      <option value="en">English</option>
-      <option value="ta">தமிழ்</option>
-      <option value="kn">ಕನ್ನಡ</option>
-    </select></label>
+      <select id="lang">
+        <option value="hi">हिंदी</option>
+        <option value="en">English</option>
+        <option value="ta">தமிழ்</option>
+        <option value="kn">ಕನ್ನಡ</option>
+      </select></label>
+    <label><span id="themeLabel">Map theme</span>
+      <select id="theme"><option value="auto">Auto</option><option value="day">Day</option><option value="night">Night</option></select></label>
+    <label><span id="voiceLabel">Voice guidance</span> <input type="checkbox" id="voiceGuide" checked /></label>
+    <label><span>3D tilt while driving</span> <input type="checkbox" id="tilt" checked /></label>
     <label class="small muted" title="Simulated seconds of driving per real second">Sim speed
       <input id="sim" type="range" min="5" max="80" step="5" value="20" /></label>
+    <div class="small muted" id="offlineNote"></div>
   </div>
   <div class="field">
     <b>Lane assist</b> <span class="pill sim">simulated</span>
@@ -115,7 +206,6 @@
       <div class="btnrow">
         <button class="btn" data-drift="left">Drift left</button>
         <button class="btn" data-drift="right">Drift right</button>
-        <button class="btn" id="pauseBtn">Pause</button>
       </div>
     </div>
   </div>
@@ -127,7 +217,9 @@
   </form>
   <a class="small" href="/" style="padding:10px 14px;display:block">← Home</a>
 </aside>
-<script type="module" src="/static/driver.js?v=6"></script>
+<div class="scrim" id="scrim"></div>
+
+<script type="module" src="/static/driver.js?v=7"></script>
 <script>
   // If a page script fails to load (for example a stale cached file), say so instead of showing a blank map.
   function sayBroken(msg) {
@@ -138,8 +230,9 @@
     d.textContent = "This page didn't load properly (" + msg + "). Press Ctrl+Shift+R to reload it fresh.";
     document.body.appendChild(d);
   }
-  window.addEventListener("error", function (e) { sayBroken(e.message || "script error"); });
+  window.addEventListener("error", function (e) { if (e.message) sayBroken(e.message); });
   window.addEventListener("unhandledrejection", function (e) { sayBroken(String(e.reason)); });
+  if (!window.maplibregl) sayBroken("map library missing");
 </script>
 </body>
 </html>

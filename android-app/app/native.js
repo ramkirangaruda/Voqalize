@@ -87,8 +87,10 @@ const SaathiNative = {
       { backgroundTitle: "Highway Saathi", backgroundMessage: "Navigating your truck. Tap to open.", requestPermissions: true, stale: false, distanceFilter: 0 },
       (loc, err) => {
         if (err) {
+          // The driver screen shows a card with an "Allow" button (retryGps) instead of
+          // throwing the driver into the phone's settings without a word.
           state.permission = err.code === "NOT_AUTHORIZED" ? "denied" : "error";
-          if (err.code === "NOT_AUTHORIZED") BackgroundGeolocation.openSettings();
+          state.running = false;
           return;
         }
         state.permission = "granted";
@@ -98,7 +100,18 @@ const SaathiNative = {
         sendFix({ lat: loc.latitude, lng: loc.longitude, t: loc.time, acc: loc.accuracy, speed: loc.speed ?? undefined, bearing: loc.bearing ?? undefined });
       },
     );
-    setInterval(flush, 4000);
+    if (!this._flushTimer) this._flushTimer = setInterval(flush, 4000);
+  },
+  // The "Allow" button on the driver screen: ask again; if the phone says the app may not ask
+  // any more (the driver chose "Don't allow" before), open the app's settings page instead.
+  async retryGps(truckId) {
+    const denied = state.permission === "denied";
+    await this.stopGps().catch(() => {});
+    state.permission = "unknown";
+    await this.startGps(truckId || state.truck);
+    setTimeout(() => {
+      if (denied && state.permission === "denied") BackgroundGeolocation.openSettings();
+    }, 1500);
   },
   async stopGps() {
     if (watcher) await BackgroundGeolocation.removeWatcher({ id: watcher });
