@@ -10,9 +10,12 @@ const log = [];
 const note = (m) => log.push(`${new Date().toISOString().slice(11, 19)} ${m}`);
 
 // ── 1. server ───────────────────────────────────────────────
-$("base").value = localStorage.getItem("saathi-base") || "";
+// The hosted server (docs/DEPLOY.md), unless the start screen saved another address.
+const LIVE = "https://highway-saathi.onrender.com";
+$("base").value = localStorage.getItem("saathi-base") || LIVE;
 const base = () => {
-  const v = $("base").value.trim().replace(/\/+$/, "");
+  const v = $("base").value.trim().replace(/\/+$/, "") || LIVE;
+  $("base").value = v;
   localStorage.setItem("saathi-base", v);
   globalThis.SAATHI_BASE = v;
   return v;

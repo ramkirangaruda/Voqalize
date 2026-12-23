@@ -13,8 +13,8 @@ android {
     defaultConfig {
         applicationId "in.highwaysaathi.app"
         minSdkVersion rootProject.ext.minSdkVersion
-        versionCode 4
-        versionName "0.2.0"
+        versionCode 5
+        versionName "0.3.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -22,7 +22,22 @@ android {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    // One fixed debug key, kept in the repo, so every APK the workflow builds can be installed
+    // over the previous one (an update keeps the app's saved server, truck and permissions).
+    // Without it each GitHub runner makes a new random key and Android refuses the update.
+    // It is a debug key with the usual public password: fine for testing, not for the Play Store.
+    signingConfigs {
+        debug {
+            storeFile file("saathi-debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.debug
+        }
         release {
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
