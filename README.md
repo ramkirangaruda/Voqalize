@@ -166,8 +166,12 @@ produces a report. The full driver app joins it next.
 
 - Build the APK for free: GitHub, Actions tab, "Build Android APK", Run workflow. The file
   is attached to the run. Install it on the phone (allow "install unknown apps").
-- Point the app at a server over https. For a test from your laptop:
-  `cloudflared tunnel --url http://localhost:8000` and paste the address into the app.
+- The app talks to the hosted server, `https://highway-saathi.onrender.com`, out of the box
+  (see `docs/DEPLOY.md`). To use your laptop instead, run
+  `cloudflared tunnel --url http://localhost:8000` and paste that address into the app's
+  server box; **Use the live server** switches back.
+- Every APK is signed with the same debug key (`android/app/saathi-debug.keystore`), so a
+  new one installs over the old one and keeps its settings.
 - Not verified on more than one phone yet (Android 15, one device).
 
 Alerts reach the page two ways: pushed over `/api/stream` (server-sent events) the moment
