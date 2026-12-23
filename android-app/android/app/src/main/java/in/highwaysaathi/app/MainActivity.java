@@ -8,6 +8,8 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Our own plugin: call audio mode, headset and loudspeaker routing for voice calls.
+        registerPlugin(SaathiAudioPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }

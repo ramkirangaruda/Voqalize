@@ -3,12 +3,15 @@
 //  - fixes saved on the phone while there is no signal, sent in a batch when it returns
 //  - the phone's own text-to-speech (Kannada, Hindi, Tamil, English) as the voice fallback
 //  - keeping the screen awake while driving
+//  - call audio for voice calls: the phone's call mode (its echo canceller and noise
+//    suppressor), a Bluetooth or wired headset when there is one, else the loudspeaker
 // The page finds this as window.SaathiNative. In a normal browser it does not exist.
 import { Capacitor, CapacitorHttp, registerPlugin } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
 import { TextToSpeech } from "@capacitor-community/text-to-speech";
 
 const BackgroundGeolocation = registerPlugin("BackgroundGeolocation");
+const SaathiAudio = registerPlugin("SaathiAudio"); // android/app/src/main/java/.../SaathiAudioPlugin.java
 const QKEY = "saathi-fixq";
 const MAX_QUEUE = 900; // 15 minutes of fixes; older ones are dropped
 const headers = { "Content-Type": "application/json" };
@@ -122,6 +125,15 @@ const SaathiNative = {
     try {
       await (on ? KeepAwake.keepAwake() : KeepAwake.allowSleep());
     } catch {}
+  },
+  // Call audio around a voice call. Each returns {route: bluetooth|wired|speaker|default|off,
+  // device, callMode, echoCanceller, noiseSuppressor, gainControl, bluetoothPermission}.
+  audio: {
+    start: () => SaathiAudio.startCall(),
+    refresh: () => SaathiAudio.refresh(),
+    stop: () => SaathiAudio.stopCall(),
+    status: () => SaathiAudio.status(),
+    onRoute: (cb) => SaathiAudio.addListener("route", cb),
   },
   // Speaks with the phone's own voice. Returns false when the phone has no voice for that language.
   async speak(text, lang) {

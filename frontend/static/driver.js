@@ -898,6 +898,13 @@ const actions = {
   },
 };
 
+// "Bluetooth headset · call noise filter on": what the phone app chose for this call.
+function audioLine(r) {
+  const where = { bluetooth: `Bluetooth ${r.device || "headset"}`, wired: "wired headset", speaker: "phone loudspeaker", default: "phone" }[r.route] || r.route;
+  const filters = r.callMode && (r.noiseSuppressor || r.echoCanceller) ? " · call noise filter on" : "";
+  return `🎙 ${where}${filters}`;
+}
+
 const agent = new Agent({
   role: "driver",
   truckId,
@@ -912,6 +919,7 @@ const agent = new Agent({
     $("micbtn").classList.toggle("on", s === "live");
     document.body.classList.toggle("in-call", s === "live" || s === "connecting");
     if (s === "health") $("micSub").textContent = detail;
+    else if (s === "audio" && detail) $("micSub").textContent = audioLine(detail);
     else if (s === "connecting") $("micSub").textContent = "…";
     else if (s === "error") $("micSub").textContent = `Voice failed: ${detail}. Typing still works (☰).`;
     else if (s === "live") $("micSub").textContent = t().mic.live;
