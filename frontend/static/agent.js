@@ -3,6 +3,13 @@
 // in a normal browser it is empty and every call stays on the page's own origin.
 const api = (path) => (globalThis.SAATHI_BASE || "") + path;
 
+// The microphone as a phone call opens it: the browser's echo canceller (the agent's own
+// voice from the loudspeaker), noise suppression and gain control, one channel. The voice
+// transport asks for the first three already; they are spelled out here so nobody turns
+// them off by accident. voiceIsolation is used only where the browser has it.
+const MIC_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1, voiceIsolation: true };
+const HEADSET = /bluetooth|headset|hands-?free|\bsco\b|buds|airpods|earphone|neckband/i;
+
 // One interface over two ways of talking to the co-pilot:
 //  - voice: a Voqalize call (WebRTC), the brain answers with speech + ui-commands
 //  - text:  POST /api/chat, which runs the same co-pilot code and returns the same commands
@@ -184,7 +191,15 @@ export class Agent {
     audioEl.playsInline = true;
     audioEl.style.display = "none";
     document.body.appendChild(audioEl);
-    const mediaManager = new VoqalizeMediaManager();
+    // In the Android app: put the phone in call mode and route to a headset if there is one
+    // (SaathiAudioPlugin.java). In a browser this does not exist and the browser decides.
+    const nativeAudio = globalThis.SaathiNative?.audio;
+    let route = null;
+    if (nativeAudio) {
+      route = await nativeAudio.start().catch((e) => (this.onStatus("log", `call audio: ${e}`), null));
+      this._routeSub = await nativeAudio.onRoute?.((r) => this.onStatus("audio", r)).catch?.(() => null);
+    }
+    const mediaManager = new VoqalizeMediaManager({ audioConstraints: MIC_CONSTRAINTS });
     const detach = mediaManager.bindOutputElement(audioEl);
     this._cleanup = () => {
       try { detach(); } catch {}
@@ -251,13 +266,35 @@ export class Agent {
     this.voice = client;
     this._connectedAt = performance.now();
     this.onStatus("live");
+    await this._preferHeadsetMic(client);
+    if (nativeAudio) route = (await nativeAudio.refresh().catch(() => null)) || route;
+    if (route) this.onStatus("audio", route);
     return true;
+  }
+
+  // A headset microphone is next to the driver's mouth: always better than the phone's own
+  // in a cab. Switch to it when the browser lists one (labels are visible once mic access
+  // is granted). The phone app also routes the call to it natively.
+  async _preferHeadsetMic(client) {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const headset = devices.find((d) => d.kind === "audioinput" && HEADSET.test(d.label || ""));
+      if (headset && client.selectedMic?.deviceId !== headset.deviceId) {
+        await client.updateMic(headset.deviceId);
+        this.onStatus("log", `microphone: ${headset.label}`);
+      }
+    } catch (e) {
+      this.onStatus("log", `headset check failed: ${e}`);
+    }
   }
 
   async stopVoice() {
     const c = this.voice;
     this.voice = null;
     this._cleanup?.();
+    try { this._routeSub?.remove?.(); } catch {}
+    this._routeSub = null;
+    globalThis.SaathiNative?.audio?.stop().catch(() => {});
     if (c) {
       try {
         await c.disconnectBot();
