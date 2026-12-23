@@ -115,6 +115,10 @@ class LiveTruck:
     gps: livegps.GpsState = field(default_factory=livegps.GpsState)
     live: dict | None = None
     planned_from: tuple[float, float] | None = None  # where the idle preview route was planned from
+    # Route choices offered before a trip (Store.route_options): the routes, and whether the
+    # driver picked one of them, in which case starting the trip keeps it instead of replanning.
+    options: list[Route] = field(default_factory=list)
+    chosen: bool = False
 
     def position(self) -> tuple[float, float]:
         if self.live is not None:
@@ -523,7 +527,9 @@ class Store:
                         d0 = ("Kundli border", NODES["KUN"].lat, NODES["KUN"].lng)
                     lt.origin = Place(*d0)
                     lt.origin_anchor = self._place_anchor(lt.origin)
-                lt.route = self.plan(truck_id)
+                if not (lt.status == "idle" and lt.chosen and lt.route is not None):
+                    lt.route = self.plan(truck_id)
+                lt.chosen = False
                 lt.km = 0.0
                 lt.trip_km = 0.0
                 lt.warnings = 0
@@ -723,6 +729,88 @@ class Store:
         if lt.dest_anchor is not None:
             lt.route = self.plan(lt.truck.id)
             lt.km = 0.0
+            lt.chosen = False
+
+    # ─── route choices before a trip ──────────────────────────────────
+
+    OPTION_SLOWER = 1.5  # an alternative may take at most this many times as long as the fastest
+    OPTION_OVERLAP = 0.8  # and must share less than this much of its length with every other choice
+
+    def route_options(self, truck_id: str, limit: int = 3) -> dict:
+        """Up to ``limit`` legal routes to the destination for a truck that has not started: the
+        fastest, then routes that leave out one of its main roads. Worked out once per trip
+        plan (a few seconds on the free host), then remembered."""
+        with self.lock:
+            lt = self.trucks[truck_id]
+            if lt.route is None or lt.status != "idle" or lt.origin_anchor is None or lt.dest_anchor is None:
+                return {"options": [self._option_dict(lt, lt.route, 0)] if lt.route else [], "selected": 0}
+            if lt.route in lt.options:
+                return self._options_view(lt)
+            base, origin, dest, truck = lt.route, lt.origin_anchor, lt.dest_anchor, lt.truck
+            restrictions = list(self.restrictions.values())
+        found = [base]
+        for road in base.main_roads(limit + 1):
+            if len(found) >= limit:
+                break
+            key = geo.road_key(road)
+            avoid = {eid for eid, _, _ in base.spans if geo.road_key(EDGES[eid].road) == key or (EDGES[eid].ref and geo.road_key(road, EDGES[eid].ref) == key)}
+            if not avoid:
+                continue
+            r = geo.plan_route(origin, dest, truck, restrictions, avoid=avoid)
+            if r is None or r.hours > base.hours * self.OPTION_SLOWER + 0.05:
+                continue
+            if any(_shared(r, o) > self.OPTION_OVERLAP for o in found):
+                continue
+            found.append(r)
+        found[1:] = sorted(found[1:], key=lambda r: r.hours)
+        with self.lock:
+            if lt.route is not base:  # the plan changed while we were working: answer for the new one
+                return {"options": [self._option_dict(lt, lt.route, 0)] if lt.route else [], "selected": 0}
+            lt.options = found
+            return self._options_view(lt)
+
+    def choose_route(self, truck_id: str, index: int) -> dict:
+        """Take one of the offered routes for the trip about to start."""
+        with self.lock:
+            lt = self.trucks[truck_id]
+            if lt.status != "idle" or not lt.options or lt.route not in lt.options:
+                return {"ok": False, "reason": "no_options"}
+            if not 0 <= index < len(lt.options):
+                return {"ok": False, "reason": "bad_index"}
+            lt.route = lt.options[index]
+            lt.km = 0.0
+            lt.chosen = index != 0
+            self.log(truck_id, "route_chosen", {"index": index, "km": round(lt.route.km, 1)})
+            return {"ok": True, **self._options_view(lt)}
+
+    def _options_view(self, lt: LiveTruck) -> dict:
+        fastest = min(o.hours for o in lt.options)
+        return {
+            "options": [self._option_dict(lt, o, i, fastest) for i, o in enumerate(lt.options)],
+            "selected": lt.options.index(lt.route),
+        }
+
+    def _option_dict(self, lt: LiveTruck, r: Route, i: int, fastest: float | None = None) -> dict:
+        """What the page shows for one route choice: time, distance, the roads it uses, and the
+        reports on it (none of which stop this truck, or the route would not exist)."""
+        at: dict[str, float] = {}
+        for eid, k0, _ in r.spans:
+            at.setdefault(eid, k0)
+        on = sorted(((x, at[x.edge_id]) for x in self.restrictions.values() if x.active and x.edge_id in at), key=lambda p: p[1])
+        kinds: dict[str, int] = {}
+        for rest, _ in self.distinct(on):
+            kinds[rest.kind] = kinds.get(rest.kind, 0) + 1
+        return {
+            "index": i,
+            "points": [[round(p[0], 5), round(p[1], 5)] for p in r.points],
+            "km": round(r.km, 1),
+            "minutes": round(r.hours * 60),
+            "extra_min": round((r.hours - fastest) * 60) if fastest is not None else 0,
+            "main_roads": r.main_roads(),
+            "toll_km": round(r.toll_km, 1),
+            "zones": r.zones,
+            "reports": kinds,
+        }
 
     def tick(self, dt: float) -> None:
         with self.lock:
@@ -748,6 +836,40 @@ class Store:
     def _speed_at(self, lt: LiveTruck) -> float:
         span = lt.route.edge_at(lt.km) if lt.route else None
         return EDGES[span[0]].speed_kmh if span else 40.0
+
+    def stop_trip(self, truck_id: str) -> dict:
+        """The driver ends navigation before arriving (the X on the driver screen). The trip is
+        closed with the km driven so far, and the truck waits where it is, with a fresh route
+        to the same destination ready to start again."""
+        with self.lock:
+            lt = self.trucks[truck_id]
+            if lt.status not in ("driving", "paused", "held") or lt.route is None:
+                return {"ok": False, "reason": "not_driving"}
+            self.flush()
+            here = lt.position()
+            anchor = self._current_anchor(lt)[0] if lt.live is None else roadnet.nearest(here[0], here[1], 1.0)
+            lt.trip_km += lt.km
+            if lt.trip_id:
+                self.db.execute(
+                    "UPDATE trips SET ended=?, km=?, warnings=?, roads=?, status='done' WHERE id=?",
+                    (time.time(), round(lt.trip_km, 1), lt.warnings, json.dumps(lt.route.roads), lt.trip_id),
+                )
+                self.db.commit()
+            self.log(truck_id, "trip_end", {"km": round(lt.trip_km, 1), "stopped": True})
+            lt.status = "idle"
+            lt.trip_id = None
+            if self.live is not None:
+                self.live.clear_trip(truck_id)
+            if anchor is not None:
+                lt.origin = Place("Current location", here[0], here[1], source="gps" if lt.live else "stop")
+                lt.origin_anchor = anchor
+                lt.planned_from = here
+            lt.route = self.plan(truck_id)
+            lt.km = 0.0
+            lt.chosen = False
+            lt.options = []
+            lt.alerted = set()
+            return {"ok": True}
 
     def _finish(self, lt: LiveTruck) -> None:
         self.flush()
@@ -893,6 +1015,7 @@ class Store:
             "age_s": round(age, 1),
             "acc_m": None if lt.live["acc"] is None else round(lt.live["acc"]),
             "speed_kmh": round((lt.live["speed"] or 0.0) * 3.6),
+            "heading": None if lt.live.get("bearing") is None else round(lt.live["bearing"]),
             "fixes": lt.gps.fixes,
             "rejected": lt.gps.rejected,
         }
@@ -1010,3 +1133,11 @@ class Store:
                 "dataset": geo.DATASET,
                 "osm_pins": {"shown": len(osm_shown), "total": osm_total},
             }
+
+
+def _shared(a: Route, b: Route) -> float:
+    """The share of route a's length that runs on road pieces route b also uses."""
+    if a.km <= 0:
+        return 1.0
+    mine = {eid for eid, _, _ in b.spans}
+    return sum(k1 - k0 for eid, k0, k1 in a.spans if eid in mine) / a.km

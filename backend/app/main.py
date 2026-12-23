@@ -50,7 +50,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
@@ -370,6 +370,28 @@ def set_destination(truck_id: str, body: DestinationBody) -> dict:
     return {"result": result, "truck": store.truck_view(truck_id, after_alert=10**9)}
 
 
+@app.get("/api/trucks/{truck_id}/routes")
+def route_options(truck_id: str) -> dict:
+    """Route choices for a trip that has not started: the fastest legal route and up to two
+    alternatives, each with time, distance, main roads and the reports along it."""
+    _truck(truck_id)
+    return store.route_options(truck_id)
+
+
+class ChooseBody(BaseModel):
+    index: int
+
+
+@app.post("/api/trucks/{truck_id}/route")
+def choose_route(truck_id: str, body: ChooseBody) -> dict:
+    """Pick one of the offered routes before starting."""
+    _truck(truck_id)
+    out = store.choose_route(truck_id, body.index)
+    if not out.get("ok"):
+        raise HTTPException(409, out.get("reason", "cannot choose"))
+    return out
+
+
 # ─── shared hazard knowledge: retrieval and votes ───────────────────────
 
 
@@ -440,6 +462,14 @@ async def pause(truck_id: str, body: PauseBody) -> dict:
     _truck(truck_id)
     store.pause(truck_id, body.paused)
     return store.truck_view(truck_id, after_alert=10**9)
+
+
+@app.post("/api/trucks/{truck_id}/stop")
+async def stop(truck_id: str) -> dict:
+    """End navigation before arriving: the truck waits where it is, ready to start again."""
+    _truck(truck_id)
+    out = store.stop_trip(truck_id)
+    return {**out, "truck": store.truck_view(truck_id, after_alert=10**9)}
 
 
 @app.post("/api/reset")
