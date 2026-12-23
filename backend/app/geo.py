@@ -23,6 +23,17 @@ EARTH_KM = 6371.0
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
+_MARG = re.compile(r"\b(marg|rd)\b\.?")
+
+
+def road_key(label: str, ref: str = "") -> str:
+    """What makes two road labels the same road: the highway number when there is one, else the
+    name with "Marg" read as "Road" (OpenStreetMap has both for one Delhi road)."""
+    if ref:
+        return ref.lower().replace(" ", "")
+    return " ".join(_MARG.sub("road", label.lower()).replace("-", " ").split())
+
+
 def haversine_km(a: tuple[float, float], b: tuple[float, float]) -> float:
     lat1, lng1 = map(math.radians, a)
     lat2, lng2 = map(math.radians, b)
@@ -279,6 +290,35 @@ class Route:
         keep = set(self.roads)
         return [r for r, _ in sorted(tot.items(), key=lambda x: -x[1]) if r in keep]
 
+    def main_roads(self, limit: int = 3) -> list[str]:
+        """The few roads that carry most of the trip, in the order they are driven.
+
+        A real route through a city crosses dozens of OpenStreetMap names: every flyover and
+        underpass is its own way, a highway changes name ("NH48", "NH48 Delhi-Gurugram
+        Expressway", "NH48 Mahipalpur Flyover") and one road is mapped twice ("Mahatma Gandhi
+        Marg" and "Mahatma Gandhi Road"). Pieces of the same highway number, or of the same
+        name, count as one road; the label shown is the one driven longest. Roads shorter than
+        a tenth of the trip (and 2 km) are left out unless nothing else is left."""
+        groups: dict[str, dict] = {}
+        for eid, k0, k1 in self.spans:
+            e = EDGES[eid]
+            if e.road in self.GENERIC:
+                continue
+            key = road_key(e.road, e.ref)
+            g = groups.get(key)
+            if g is None:
+                g = groups[key] = {"km": 0.0, "labels": {}, "mid": 0.0}
+            g["km"] += k1 - k0
+            g["mid"] += (k0 + k1) / 2 * (k1 - k0)  # km-weighted position, for the travel order
+            g["labels"][e.road] = g["labels"].get(e.road, 0.0) + (k1 - k0)
+        if not groups:
+            return self.roads[:limit]
+        floor = max(2.0, 0.1 * self.km) if self.km > 5 else 0.0
+        ranked = sorted(groups, key=lambda k: -groups[k]["km"])
+        picked = [k for k in ranked if groups[k]["km"] >= floor][:limit] or ranked[: min(limit, 2)]
+        picked.sort(key=lambda k: groups[k]["mid"] / (groups[k]["km"] or 1.0))
+        return [max(groups[k]["labels"].items(), key=lambda x: x[1])[0] for k in picked]
+
     def position_at(self, km: float) -> tuple[float, float]:
         if not self.points:
             return NODES[START].pos
@@ -313,6 +353,7 @@ class Route:
             "km": round(self.km, 2),
             "hours": round(self.hours, 3),
             "roads": self.roads,
+            "main_roads": self.main_roads(),
             "toll_km": round(self.toll_km, 1),
             "zones": self.zones,
         }

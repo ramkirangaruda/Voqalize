@@ -50,7 +50,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
