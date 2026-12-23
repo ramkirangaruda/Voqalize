@@ -500,3 +500,28 @@ def test_confirmed_sign_says_where_it_came_from_in_the_ahead_list():
     s.signs.confirm("sg", "T2", 4.5)
     item = next(x for x in s.truck_view("T2")["ahead"] if x["from_sign"])
     assert item["from_sign"] == "sg" and item["value"] == 4.5
+
+
+def test_free_speech_answer_to_the_sign_question_goes_to_the_sign(monkeypatch):
+    """With the language model on, "yes" and a number said any way still reach the sign code."""
+    import asyncio
+
+    from app import llm, understand
+
+    queue = [[("answer_yes_no", {"answer": "yes", "confidence": 0.9})], [("give_value", {"value": 4.2, "confidence": 0.9})]]
+    seen = []
+
+    async def call_tools(system, user, tools, budget_s=None):
+        seen.append(user)
+        return queue.pop(0), "fake", 5
+
+    monkeypatch.setattr(llm, "call_tools", call_tools)
+    monkeypatch.setattr(llm, "enabled", lambda: True)
+    s = _one_sign()
+    (a,) = _approach(s)
+    cp = CoPilot(s, "driver", "T2", "en")
+    cp.handle(f"[sensor] alert {a.seq}")
+    r = asyncio.run(understand.respond(cp, "yeah yeah boss the board is standing there", "en"))
+    assert r.intent == "sign_ask_value" and "sign seen in a street photo is really there" in seen[0]
+    r = asyncio.run(understand.respond(cp, "it says four point two I think", "en"))
+    assert r.intent == "sign_confirm" and s.signs.signs["sg"].status == "confirmed"

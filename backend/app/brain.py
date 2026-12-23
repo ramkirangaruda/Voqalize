@@ -15,8 +15,6 @@ in and speech out) move together in one ``configure`` call.
 """
 
 from __future__ import annotations
-import asyncio
-
 from collections.abc import AsyncGenerator
 
 from loguru import logger
@@ -24,7 +22,7 @@ from loguru import logger
 from voqalize.sdk import Brain, RequestRejected, Session, Speech, SpeechChunk, SpeechEnd, SpeechStart, UserMessage
 from voqalize.sdk.wire import Config, IdleConfig, SttConfig, TtsConfig
 
-from . import llm
+from . import understand
 from .copilot import CoPilot, Reply
 from .lang import SUPPORTED
 from .store import Store
@@ -85,11 +83,9 @@ class CoPilotBrain(Brain):
 
     async def on_user_message(self, session: Session, msg: UserMessage) -> AsyncGenerator[Speech, None]:
         assert self.copilot is not None
-        reply = await asyncio.to_thread(self.copilot.handle, msg.text, msg.language)
-        if reply.intent == "fallback" and llm.enabled():
-            said = await llm.answer(msg.text, reply.lang, self.copilot.role, self.copilot.truck_id)
-            if said:
-                reply.text, reply.intent = said, "llm"
+        # The free language model reads the line (and picks the tool); the keyword rules
+        # answer alone when it is slow, out of quota or offline. See understand.py.
+        reply = await understand.respond(self.copilot, msg.text, msg.language)
         await self._speak_in(session, reply.lang)
         self._apply(session, reply)
         if reply.text:
