@@ -113,6 +113,9 @@ button { font: inherit; cursor: pointer; }
 .hz.new { animation: drop 0.9s ease-out; }
 .hz.driver { outline: 2px solid #fff; outline-offset: 1px; }
 .hz.osm { border-style: dashed; border-color: #fff; }
+.hz { position: relative; }
+.hzcount { position: absolute; top: -7px; right: -9px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: #1f2937; color: #fff; font-size: 11px; font-weight: 800; line-height: 18px; text-align: center; border: 2px solid #fff; }
+.leaflet-popup-content hr.hzsep { border: 0; border-top: 1px solid rgba(127,127,127,.35); margin: 8px 0; }
 @keyframes drop { 0% { transform: translateY(-30px) scale(1.6); opacity: 0; } 60% { transform: translateY(0) scale(1.15); opacity: 1; } 100% { transform: scale(1); } }
 .truckmk { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 13px; border: 3px solid #0f1115; box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
 .truckmk.me { width: 40px; height: 40px; box-shadow: 0 0 0 3px #fff, 0 0 16px rgba(245,166,35,.8); }
