@@ -44,6 +44,9 @@ services:
         sync: false
       - key: VOQALIZE_AGENT_ID
         sync: false
+      # Optional: a free Mapillary client token (MLY|...) turns on the street-photo sign check.
+      - key: MAPILLARY_TOKEN
+        sync: false
       - key: VOQALIZE_SECRET_KEY
         sync: false
       - key: VOQALIZE_CORTEX_URL
