@@ -88,4 +88,10 @@ def retrieve(
         if score > 0.6 or kind:
             hits.append(Hit(r, score, ahead.get(r.id), away))
     hits.sort(key=lambda h: (-h.score, h.ahead_km if h.ahead_km is not None else 1e9))
-    return hits[:limit]
+    # One bridge mapped on both carriageways is one answer, not two (see Store.distinct).
+    kept: list[Hit] = []
+    for h in hits:
+        if not any(k.r.kind == h.r.kind and k.r.value == h.r.value
+                   and geo.haversine_km((k.r.lat, k.r.lng), (h.r.lat, h.r.lng)) <= store.TWIN_KM for k in kept):
+            kept.append(h)
+    return kept[:limit]
