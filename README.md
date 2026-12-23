@@ -71,9 +71,17 @@ English, and gives what they say back to every other truck on the road.
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
   warnings, driver reports. The dashboard filters as it speaks.
-- **Is coming to a phone.** An Android test app (Capacitor, built free on GitHub Actions)
-  already reads real GPS with the screen off, holds a Voqalize voice call and speaks with
-  the phone's own voice as a fallback. The full driver view joins it next (see below).
+- **Navigates like a phone maps app, for a truck.** The driver screen (`/driver`, and the
+  Android app) is a full-screen map that turns and tilts with the truck: a search bar, a
+  choice of truck-legal routes with time, distance, tolls and reports on each, then a big
+  next-turn card ("Turn left onto Hosur Road", with the turn after it), spoken turn prompts
+  in Hindi, Tamil, Kannada or English, speed, arrival time, re-centre, compass, and a day
+  and night look. Our own design on free OpenStreetMap maps (MapLibre GL with OpenFreeMap
+  vector tiles, no API key); not a copy of any other app. The tiles along a route are kept
+  on the phone, so the map still shows when the signal drops.
+- **Runs on a phone.** The Android app (Capacitor, built free on GitHub Actions) carries the
+  same driver screen, sends real GPS with the screen off, holds a Voqalize voice call and
+  speaks with the phone's own voice as a fallback.
 
 ## Submission material
 
@@ -282,6 +290,8 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Place coordinates | **Approximate**: town or area centres, good enough to pick a road, not a loading dock. |
 | Hindi, Tamil and Kannada wording | Written by non-native speakers, **not yet reviewed**. The review sheet is in `docs/wording-review/`. |
 | Android app | **Working test build**, tried on one phone (Android 15). Not tested in a moving truck yet. |
+| Turn-by-turn steps | **Real**, worked out from the route's road pieces (junctions, slip roads, name changes). No lane data, and OpenStreetMap junction detail in India is uneven, so an odd "U-turn" or a missed slight turn is possible. |
+| Map tiles | **Real** OpenStreetMap data drawn from OpenFreeMap's free tiles; plain OpenStreetMap tiles are the fallback if those cannot be reached. |
 | Cab noise | **Not solved.** Voqalize has no documented noise suppression; we keep replies short and put details on screen. |
 
 ## Layout
