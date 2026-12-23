@@ -16,14 +16,17 @@ without being asked.
 from __future__ import annotations
 
 import re
+import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 
 from voqalize.sdk import Action
 
-from . import geo
+from . import geo, hearing
 from .actions import (
     AddHazardPin,
+    AskConfirm,
     ClearCard,
     ConfirmReport,
     FleetFilter,
@@ -36,7 +39,7 @@ from .actions import (
 )
 from . import places
 from .geo import NODES, TRUCKS, Restriction
-from .lang import SUPPORTED, detect, num, parse_number
+from .lang import LANG_NAME, SUPPORTED, detect, num, parse_number
 from .retrieval import retrieve
 from .store import Store
 
@@ -49,6 +52,45 @@ class Reply:
     lang: str
     actions: list[Action] = field(default_factory=list)
     intent: str = ""
+    # What the understanding step took the words to mean, for logs and the page's trace.
+    understood: list[dict] = field(default_factory=list)
+    via: str = "rules"  # rules | model | rules-fallback
+
+
+@dataclass
+class Intent:
+    """What the driver (or manager) meant, as one of the co-pilot's tools and its
+    arguments. The keyword rules and the language model both produce these, and
+    ``CoPilot.act`` is the only place they turn into actions."""
+
+    name: str
+    args: dict = field(default_factory=dict)
+    confidence: float = 0.0
+    source: str = "rules"  # rules | rules-repaired | model
+    heard: str = ""  # the model's reading of the words, in English, when it gave one
+
+    def as_dict(self) -> dict:
+        args = {k: (v.name if hasattr(v, "name") and not isinstance(v, (str, int, float)) else v) for k, v in self.args.items()}
+        return {"name": self.name, "args": args, "confidence": round(self.confidence, 2), "source": self.source, "heard": self.heard}
+
+
+# How sure the co-pilot must be before it acts without asking.
+CONFIDENT = 0.7  # at or above: act (a report or "it's gone" still asks, every time)
+UNSURE = 0.4  # below: never act; ask "did you mean ...?" or ask to repeat
+CONFIRM_TTL_S = 45  # a "did you mean" question is forgotten after this long
+PENDING_TTL_S = 90  # a hazard report waiting for "yes" is dropped after this long
+
+# What each tool can do to the world if it was misheard.
+#   look:    reads and answers; a wrong guess costs one wrong answer
+#   act:     changes this truck's trip or the call (start, reroute, pause, language)
+#   share:   changes what every driver sees: asks "did you say ...?" every time
+RISK = {
+    "start_trip": "act", "reroute": "act", "pause": "act", "resume": "act", "switch_language": "act",
+    "set_destination": "act", "hazard_still_there": "act",
+    "report_hazard": "share", "hazard_gone": "share",
+}
+# Replies that end in a question the driver must answer before anything happens.
+ASKING = {"confirm_ask", "report_confirm", "report_ask_value", "repeat_ask", "yes_no_ask", "fallback"}
 
 
 # ─── vocabulary ───────────────────────────────────────────────────────────
@@ -160,11 +202,25 @@ def nearest_place(lat: float, lng: float) -> str:
     return f"G:{best.name}"
 
 
+_INDIC = "\u0900-\u097F\u0B80-\u0BFF\u0C80-\u0CFF\u200c\u200d"
+
+
 def _has(text: str, words: list[str]) -> bool:
-    t = text.lower()
+    """True when any of ``words`` is in ``text``. A Latin word must stand alone; an
+    Indic word (or stem, like "மூடப்பட்") must start a word, and a short one (three
+    letters or less) must be the whole word, so "हा" (yes) is not found inside "यहाँ"
+    (here), nor "पुल" (bridge) inside "पुलिस" (police). Spelling variants recognisers mix up
+    (ज़/ज, ँ/ं) count as the same."""
+    t = hearing.normalize(text)
     for w in words:
+        w = hearing.normalize(w)
         if re.fullmatch(r"[a-z' ]+", w):
             if re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", t):
+                return True
+        elif re.fullmatch(r"[^a-z]+", w) and not re.search(r"[0-9?]", w):
+            # A short Indic word must stand alone: "पुल" (bridge) is not in "पुलिस" (police).
+            tail = r"(?![" + _INDIC + r"])" if len(w) <= 3 else ""
+            if re.search(r"(?<![a-z0-9" + _INDIC + r"])" + re.escape(w) + tail, t):
                 return True
         elif w in t:
             return True
@@ -209,6 +265,9 @@ W = {
     "where": ["ಎಲ್ಲಿ", "ಸ್ಥಳ","where", "location", "live", "कहाँ", "कहां", "kahan", "எங்கே", "இருப்பிடம்"],
     "all": ["ಎಲ್ಲಾ", "ಎಲ್ಲವನ್ನೂ","show all", "everyone", "all trucks", "reset", "सब दिखाओ", "सारे ट्रक", "எல்லா", "அனைத்து"],
 }
+
+# Start words that mean start on their own (the rest of W["start"] only hint at it).
+START_STRONG = ["ಪ್ರಯಾಣ ಪ್ರಾರಂಭ", "ಪ್ರಾರಂಭಿಸು", "ಶುರು", "ಹೊರಡು", "ಹೊರಡೋಣ", "start", "begin", "let's go", "lets go", "शुरू", "चलो", "चलें", "shuru", "chalo", "தொடங்கு", "ஆரம்பி", "போகலாம்"]
 
 SMALL = {
     "greet": ["ನಮಸ್ಕಾರ", "ಹಲೋ", "ಹಾಯ್", "ಶುಭೋದಯ", "ಶುಭ ಸಂಜೆ","hello", "hi", "hey", "hallo", "hullo", "good morning", "good afternoon", "good evening", "namaste", "namaskar", "namaskaar", "ram ram", "sat sri akal", "jai hind", "salaam", "salam", "vanakkam",
@@ -318,10 +377,22 @@ class CoPilot:
         self.last_warning: str | None = None
         self.misses = 0
         self.last_approach: str | None = None
+        self.clock = time.monotonic
+        # A "did you mean ...?" question waiting for yes or no: {"intent": Intent, "at": t}.
+        self.awaiting: dict | None = None
+        self.history: deque[tuple[str, str]] = deque(maxlen=8)
+        self.last_bot = ""
+        self.last_bot_at = -1e9
+        self._lang_streak: tuple[str, int] = (self.lang, 0)
 
     # ─── entry points ─────────────────────────────────────────────────
 
     def greet(self) -> Reply:
+        reply = self._greet()
+        self.last_bot, self.last_bot_at = reply.text, self.clock()  # so its echo is recognised
+        return reply
+
+    def _greet(self) -> Reply:
         L = self.lang
         if self.role == "manager":
             return Reply(
@@ -349,43 +420,85 @@ class CoPilot:
         )
 
     def handle(self, text: str, heard_lang: str = "") -> Reply:
+        """One turn with the keyword rules alone: no network, no model. The voice brain
+        and ``/api/chat`` go through ``understand.respond`` instead, which asks a language
+        model first and falls back to exactly this."""
         text = (text or "").strip()
         if text.lower().startswith(SENSOR):
             return self._sensor(text[len(SENSOR):].strip())
-        lang = self._pick_lang(text, heard_lang)
-        switched = None
-        for code, words in LANG_SWITCH.items():
-            if _has(text, words) and re.search(r"(speak|talk|bolo|बोलो|बात|में|mein|switch|change|பேசு|பேசுங்க|ல்|ಮಾತಾಡ|ಮಾತನಾಡ|ದಲ್ಲಿ)", text.lower()):
-                switched = code
-        if switched:
-            self.lang = switched
-            return Reply(
-                _t(switched, "Okay, I'll speak English.", "ठीक है, अब हिंदी में बात करेंगे।", "சரி, இனி தமிழில் பேசுவோம்.", "ಸರಿ, ಇನ್ನು ಕನ್ನಡದಲ್ಲಿ ಮಾತಾಡೋಣ."),
-                switched,
-                [SetLanguage(lang=switched)],
-                intent="language",
+        heard = self.prepare(text, heard_lang)
+        if heard is not None:
+            return heard
+        return self.finish(text, [self.classify(text)])
+
+    def prepare(self, text: str, heard_lang: str = "") -> Reply | None:
+        """Drop what nobody said (noise, the agent's own echo) and settle the reply
+        language. Returns a silent reply for junk, otherwise None."""
+        now = self.clock()
+        if hearing.is_noise(text):
+            return Reply("", self.lang, [], "noise")
+        if hearing.is_echo(text, self.last_bot, now - self.last_bot_at):
+            return Reply("", self.lang, [], "echo")
+        self.lang = self._pick_lang(text, heard_lang)
+        return None
+
+    def finish(self, text: str, intents: list["Intent"]) -> Reply:
+        """Act on what the driver meant (one or two intents, in order) and keep the
+        conversation's bookkeeping. A step that needs a yes first stops the chain."""
+        asked_before = self.awaiting is not None
+        replies: list[Reply] = []
+        for it in intents[:2]:
+            r = self.act(it)
+            replies.append(r)
+            if r.intent in ASKING:
+                break
+        reply = replies[0]
+        if len(replies) > 1:
+            reply = Reply(
+                " ".join(r.text for r in replies if r.text),
+                replies[-1].lang,
+                [a for r in replies for a in r.actions],
+                "+".join(r.intent for r in replies),
             )
-        if lang != self.lang:
-            self.lang = lang
-        reply = self._manager(text) if self.role == "manager" else self._driver(text)
+        if asked_before and self.awaiting is None and not any(isinstance(a, (ConfirmReport, AskConfirm, ClearCard)) for a in reply.actions):
+            reply.actions.append(ClearCard())  # the yes/no card from the last question is done with
+        reply.understood = [it.as_dict() for it in intents[:2]]
         if reply.intent != "fallback":
             self.misses = 0
+        self.history.append(("driver" if self.role == "driver" else "manager", text))
+        if reply.text:
+            self.history.append(("saathi", reply.text))
+            self.last_bot, self.last_bot_at = reply.text, self.clock()
         return reply
 
     # ─── language ─────────────────────────────────────────────────────
 
     def _pick_lang(self, text: str, heard: str) -> str:
+        """The reply language. A turn in another language moves it only on evidence:
+        two words or more in that language's own script, a romanised sentence of three
+        words or more, or two turns in a row. Cab noise is often
+        heard as a word or two of some other language, and the co-pilot should not
+        start answering a Hindi driver in Tamil because of it."""
         heard = (heard or "").split("-")[0].lower()
         guess = detect(text, self.lang)
-        # Script is the strongest evidence; trust it over the recogniser's tag.
+        n = len(text.split())
         if guess in ("hi", "ta", "kn"):
+            pass  # script is the strongest evidence; trust it over the recogniser's tag
+        elif heard in SUPPORTED:
+            guess = heard
+        elif guess == "en" and n <= 2:
+            # One short English word ("ok", "yes") should not flip a Hindi call to English.
+            guess = self.lang
+        if guess == self.lang:
+            self._lang_streak = (guess, 0)
             return guess
-        if heard in SUPPORTED:
-            return heard
-        # One short English word ("ok", "yes") should not flip a Hindi call to English.
-        if guess == "en" and len(text.split()) <= 2:
-            return self.lang
-        return guess
+        prev, count = self._lang_streak
+        count = count + 1 if prev == guess else 1
+        self._lang_streak = (guess, count)
+        # A sentence in another script is real evidence; a lone word is not, nor is a short
+        # romanised line (the recogniser's own guess can come from noise).
+        needed = 2 if guess in ("hi", "ta", "kn") and detect(text, "") == guess else 3
+        return guess if (n >= needed or count >= 2) else self.lang
 
     @staticmethod
     def _hi_name(first: str) -> str:
@@ -399,57 +512,277 @@ class CoPilot:
     def _ta_name(first: str) -> str:
         return {"Gurpreet": "குர்ப்ரீத்", "Ramesh": "ரமேஷ்", "Murugan": "முருகன்", "Manjunath": "மஞ்சுநாத்"}.get(first, first)
 
-    # ─── driver ───────────────────────────────────────────────────────
+    # ─── understanding: words to intents (keyword rules) ─────────────
 
-    def _driver(self, text: str) -> Reply:
-        L = self.lang
-        if self.pending:
+    def classify(self, text: str) -> Intent:
+        """The keyword rules' reading of one line, with no side effects. The line is
+        also read with common mishearings repaired (see ``hearing.repair``); when that
+        reading differs ("re route" is reroute, not "route" = start), it wins but is
+        marked unsure, so anything it would change is asked about first."""
+        it = self._classify(text)
+        fixed = hearing.repair(text)
+        if fixed != hearing.normalize(text) and it.name not in ("yes", "no", "report_value"):
+            again = self._classify(fixed)
+            if again.name != "unknown" and again.name != it.name:
+                again.confidence = min(again.confidence, 0.55)
+                again.source = "rules-repaired"
+                again.heard = fixed
+                return again
+        return it
+
+    def _classify(self, text: str) -> Intent:
+        for code, words in LANG_SWITCH.items():
+            if _has(text, words) and re.search(r"(speak|talk|bolo|बोलो|बात|में|mein|switch|change|பேசு|பேசுங்க|ல்|ಮಾತಾಡ|ಮಾತನಾಡ|ದಲ್ಲಿ)", text.lower()):
+                return Intent("switch_language", {"lang": code}, 0.85)
+        return self._classify_manager(text) if self.role == "manager" else self._classify_driver(text)
+
+    def _classify_driver(self, text: str) -> Intent:
+        n = len(text.split())
+        sure = 0.9 if n <= 3 else 0.85
+        self._expire()
+        if self.awaiting or self.pending:
             if _has(text, W["no"]):
-                self.pending = None
-                return Reply(_t(L, "Okay, not saved.", "ठीक है, सेव नहीं किया।", "சரி, சேமிக்கவில்லை.", "ಸರಿ, ಉಳಿಸಲಿಲ್ಲ."), L, [ClearCard()], "report_cancel")
-            if self.pending.get("value") is None and self.pending["kind"] in ("low_clearance", "weight_limit"):
+                return Intent("no", {}, sure)
+            if self.pending and self.pending.get("value") is None and self.pending["kind"] in ("low_clearance", "weight_limit"):
                 v = parse_number(text)
+                if v is None:
+                    v = parse_number(hearing.repair(text))
                 if v is not None:
-                    self.pending["value"] = v
-                    self.pending["text"] = f"{self.pending.get('text', '')} {text}".strip()
-                    return self._confirm_pending()
+                    return Intent("report_value", {"value": v}, sure)
             if _has(text, W["yes"]):
-                return self._save_pending()
-        dest = self._try_destination(text)
-        if dest is not None:
-            return dest
+                return Intent("yes", {}, sure)
+        phrase, certain = parse_destination(text)
+        if phrase:
+            lt = self.store.trucks[self.truck_id]
+            found = places.best(phrase, self.lang, lt.position())
+            if found is not None:
+                return Intent("set_destination", {"place": found, "phrase": phrase, "certain": certain}, 0.85 if certain else 0.7)
+            if certain:
+                return Intent("destination_unknown", {"phrase": phrase}, 0.8)
         kind = self._hazard_kind(text)
         is_question = _has(text, QUESTION_WORDS)
         if self.last_approach and _has(text, STILL_THERE):
-            return self._vote(True)
+            return Intent("hazard_still_there", {}, 0.85)
         if self.last_approach and _has(text, GONE):
-            return self._vote(False)
+            return Intent("hazard_gone", {}, 0.85)
         if _has(text, REPORTED_WORDS):
-            return self._reported(text, kind)
+            return Intent("reported_hazards", {"kind": kind, "text": text}, 0.85)
         if kind and not is_question:
-            return self._start_report(kind, text)
+            value = parse_number(text) if kind in ("low_clearance", "weight_limit") else None
+            return Intent("report_hazard", {"kind": kind, "value": value, "text": text}, 0.85)
         if _has(text, W["help"]):
-            return self._help()
+            return Intent("help", {}, 0.85)
         if _has(text, W["reroute"]):
-            return self._reroute(asked=True)
+            return Intent("reroute", {}, 0.85)
         if _has(text, W["pause"]):
+            return Intent("pause", {}, 0.85)
+        if _has(text, W["resume"]):
+            return Intent("resume", {}, 0.85)
+        if _has(text, W["far"]) and not _has(text, ["start", "शुरू", "தொடங்கு"]):
+            return Intent("how_far", {}, 0.85)
+        if _has(text, W["ahead"]) or (kind and is_question):
+            return Intent("whats_ahead", {"kind": kind}, 0.85)
+        if _has(text, W["start"]):
+            # "route" or "rasta" alone is a weak cue (it is also in "another route" heard
+            # half-way): enough to ask "should I start?", not to start.
+            return Intent("start_trip", {}, 0.85 if _has(text, START_STRONG) else 0.6)
+        if _has(text, ["why", "क्यों", "kyon", "kyu", "ஏன்"]) and self.last_warning:
+            return Intent("why", {}, 0.85)
+        small = self._small_kind(text)
+        if small:
+            return Intent("smalltalk", {"kind": small}, 0.85)
+        return Intent("unknown", {}, 0.0)
+
+    def _expire(self) -> None:
+        now = self.clock()
+        if self.awaiting and now - self.awaiting["at"] > CONFIRM_TTL_S:
+            self.awaiting = None
+        if self.pending and now - self.pending.get("at", now) > PENDING_TTL_S:
+            self.pending = None
+
+    # ─── acting: the safety gate ──────────────────────────────────────
+
+    def act(self, it: Intent) -> Reply:
+        """Turn one intent into a reply, asking first when that is the safe thing to do.
+
+        - Below ``UNSURE`` nothing happens: "did you mean ...?" (or "say that again").
+        - Trip and call changes (start, reroute, pause, destination, language) need
+          ``CONFIDENT``; between the two they are asked about first.
+        - Anything every driver will see (a new hazard, "it's gone") is read back and
+          needs a yes, every time, however sure the co-pilot is.
+        - A yes or no that was itself unclear is asked again, never guessed.
+        """
+        L = self.lang
+        self._expire()
+        name = it.name
+        if name in ("noise", "echo"):
+            return Reply("", L, [], name)
+        if name in ("unknown", "clarify"):
+            guess = it.args.get("guess")
+            if isinstance(guess, Intent) and guess.name not in ("unknown", "clarify"):
+                return self._ask_to_confirm(guess)
+            return self._fallback()
+        if name in ("yes", "no"):
+            if it.confidence < 0.6 and (self.awaiting or self.pending):
+                return Reply(_t(L, "Sorry, was that a yes or a no?", "माफ़ कीजिए, हाँ बोला या ना?", "மன்னிக்கவும், ஆமாவா இல்லையா?", "ಕ್ಷಮಿಸಿ, ಹೌದು ಅಥವಾ ಇಲ್ಲ?"), L, [], "yes_no_ask")
+            return self._answer(name == "yes")
+        risk = RISK.get(name, "look")
+        if name == "report_hazard":
+            return self._start_report(it.args["kind"], it.args.get("text", ""), it.args.get("value"), sure=it.confidence >= CONFIDENT)
+        if name == "hazard_gone" or it.confidence < UNSURE or (risk == "act" and it.confidence < CONFIDENT):
+            return self._ask_to_confirm(it)
+        if name == "set_destination" and self._moving() and not (it.confidence >= 0.85 and it.args.get("certain")):
+            # Mid-trip, a new destination reroutes the truck: say where, and wait for a yes.
+            return self._ask_to_confirm(it)
+        return self.execute(it)
+
+    def _moving(self) -> bool:
+        return self.store.trucks[self.truck_id].status in ("driving", "paused", "held") if self.role == "driver" else False
+
+    def _answer(self, yes: bool) -> Reply:
+        L = self.lang
+        if self.awaiting:
+            waiting, self.awaiting = self.awaiting["intent"], None
+            if not yes:
+                return Reply(_t(L, "Okay, I won't.", "ठीक है, नहीं करता।", "சரி, செய்யமாட்டேன்.", "ಸರಿ, ಮಾಡುವುದಿಲ್ಲ."), L, [], "confirm_no")
+            if waiting.name == "report_hazard":
+                return self._start_report(waiting.args["kind"], waiting.args.get("text", ""), waiting.args.get("value"), sure=True)
+            return self.execute(waiting)
+        if self.pending:
+            if not yes:
+                self.pending = None
+                return Reply(_t(L, "Okay, not saved.", "ठीक है, सेव नहीं किया।", "சரி, சேமிக்கவில்லை.", "ಸರಿ, ಉಳಿಸಲಿಲ್ಲ."), L, [ClearCard()], "report_cancel")
+            if self.pending.get("value") is None and self.pending["kind"] in ("low_clearance", "weight_limit"):
+                return self._ask_value(self.pending["kind"])
+            return self._save_pending()
+        return self._small_reply("ack")
+
+    def _ask_to_confirm(self, it: Intent) -> Reply:
+        """ "Did you mean ...?" for one intent. A yes runs it; a no, silence or another
+        request drops it."""
+        L = self.lang
+        if it.name == "set_destination" and not hasattr(it.args.get("place"), "spoken"):
+            lt = self.store.trucks[self.truck_id]
+            found = places.best(str(it.args.get("place") or it.args.get("phrase") or ""), L, lt.position())
+            if found is None:
+                return self._dest_unknown(str(it.args.get("place") or it.args.get("phrase") or ""))
+            it.args["place"] = found
+        q = self._question(it)
+        if q is None:
+            return self._fallback()
+        self.awaiting = {"intent": it, "at": self.clock()}
+        return Reply(q, L, [AskConfirm(question=q)], "confirm_ask")
+
+    def _question(self, it: Intent) -> str | None:
+        L = self.lang
+        a = it.args
+        if it.name == "start_trip":
+            return _t(L, "Should I start the trip?", "सफ़र शुरू करूँ?", "பயணத்தை தொடங்கட்டுமா?", "ಪ್ರಯಾಣ ಪ್ರಾರಂಭಿಸಲೇ?")
+        if it.name == "reroute":
+            return _t(L, "Should I look for another route?", "दूसरा रास्ता ढूँढूँ?", "வேறு வழி தேடட்டுமா?", "ಬೇರೆ ದಾರಿ ಹುಡುಕಲೇ?")
+        if it.name == "pause":
+            return _t(L, "Should I pause the trip?", "सफ़र रोक दूँ?", "பயணத்தை நிறுத்தட்டுமா?", "ಪ್ರಯಾಣ ನಿಲ್ಲಿಸಲೇ?")
+        if it.name == "resume":
+            return _t(L, "Should I continue the trip?", "सफ़र फिर से शुरू करूँ?", "பயணத்தை தொடரட்டுமா?", "ಪ್ರಯಾಣ ಮುಂದುವರಿಸಲೇ?")
+        if it.name == "whats_ahead":
+            return _t(L, "Do you want to know what's ahead?", "आगे क्या है, बताऊँ?", "முன்னால் என்ன இருக்குன்னு சொல்லட்டுமா?", "ಮುಂದೆ ಏನಿದೆ ಎಂದು ಹೇಳಲೇ?")
+        if it.name == "how_far":
+            return _t(L, "Do you want to know how far it is?", "कितना दूर है, बताऊँ?", "எவ்வளவு தூரம்னு சொல்லட்டுமா?", "ಎಷ್ಟು ದೂರ ಎಂದು ಹೇಳಲೇ?")
+        if it.name == "reported_hazards":
+            return _t(L, "Do you want to hear what drivers reported?", "ड्राइवरों ने क्या बताया है, सुनाऊँ?", "டிரைவர்கள் என்ன சொன்னாங்கன்னு சொல்லட்டுமா?", "ಚಾಲಕರು ಏನು ವರದಿ ಮಾಡಿದ್ದಾರೆ ಎಂದು ಹೇಳಲೇ?")
+        if it.name == "switch_language":
+            name = LANG_NAME.get(a.get("lang", ""), "")
+            if not name:
+                return None
+            return _t(L, f"Should I speak {name}?", f"क्या मैं {name} में बात करूँ?", f"{name}ல் பேசட்டுமா?", f"{name}ದಲ್ಲಿ ಮಾತಾಡಲೇ?")
+        if it.name == "set_destination":
+            name = a["place"].spoken(L)
+            return _t(L, f"Change the destination to {name}?", f"मंज़िल बदलकर {name} कर दूँ?", f"இலக்கை {name} ஆக மாற்றட்டுமா?", f"ಗಮ್ಯಸ್ಥಾನವನ್ನು {name} ಗೆ ಬದಲಾಯಿಸಲೇ?")
+        if it.name in ("hazard_gone", "hazard_still_there"):
+            r = self.store.restrictions.get(self.last_approach) if self.last_approach else None
+            lbl = label(r.kind, L) if r else _t(L, "hazard", "ख़तरा", "ஆபத்து", "ಅಪಾಯ")
+            if it.name == "hazard_still_there":
+                return _t(L, f"Is the {lbl} still there?", f"{lbl} अभी भी वहाँ है?", f"{lbl} இன்னும் அங்க இருக்கா?", f"{lbl} ಇನ್ನೂ ಅಲ್ಲಿದೆಯೇ?")
+            return _t(L, f"You're saying the {lbl} is gone? Say yes and I'll tell the other drivers.",
+                      f"आप कह रहे हैं {lbl} अब वहाँ नहीं है? हाँ बोलिए तो बाकी ड्राइवरों को बता दूँगा।",
+                      f"{lbl} இப்போ அங்க இல்லைன்னு சொல்றீங்களா? ஆமான்னு சொன்னா மற்ற டிரைவர்களுக்கு சொல்லுவேன்.",
+                      f"{lbl} ಈಗ ಅಲ್ಲಿ ಇಲ್ಲ ಅಂತ ಹೇಳುತ್ತಿದ್ದೀರಾ? ಹೌದು ಎಂದರೆ ಇತರ ಚಾಲಕರಿಗೆ ತಿಳಿಸುತ್ತೇನೆ.")
+        if it.name == "report_hazard":
+            lbl = label(a["kind"], L)
+            return _t(L, f"Did you say {lbl}?", f"क्या आपने {lbl} कहा?", f"{lbl}ன்னு சொன்னீங்களா?", f"{lbl} ಎಂದು ಹೇಳಿದಿರಾ?")
+        if it.name == "smalltalk" and a.get("kind") == "whereami":
+            return _t(L, "Do you want to know where you are?", "आप कहाँ हैं, बताऊँ?", "நீங்க எங்க இருக்கீங்கன்னு சொல்லட்டுமா?", "ನೀವು ಎಲ್ಲಿದ್ದೀರಿ ಎಂದು ಹೇಳಲೇ?")
+        return None
+
+    # ─── executing: intents to replies ────────────────────────────────
+
+    def execute(self, it: Intent) -> Reply:
+        """Run one tool. Every path the co-pilot can take lives here, whoever chose it."""
+        L = self.lang
+        a = it.args
+        n = it.name
+        if n == "switch_language":
+            code = a.get("lang")
+            if code not in SUPPORTED:
+                return self._fallback()
+            self.lang = code
+            self._lang_streak = (code, 0)
+            return Reply(
+                _t(code, "Okay, I'll speak English.", "ठीक है, अब हिंदी में बात करेंगे।", "சரி, இனி தமிழில் பேசுவோம்.", "ಸರಿ, ಇನ್ನು ಕನ್ನಡದಲ್ಲಿ ಮಾತಾಡೋಣ."),
+                code, [SetLanguage(lang=code)], intent="language",
+            )
+        if n == "say":
+            return Reply(str(a.get("text", "")), L, [], "llm")
+        if n == "smalltalk":
+            return self._small_reply(str(a.get("kind", "ack"))) or self._fallback()
+        if self.role == "manager":
+            return self._execute_manager(it)
+        if n == "report_value":
+            if not self.pending:
+                return self._fallback()
+            v = a.get("value")
+            if not isinstance(v, (int, float)) or not self._plausible(self.pending["kind"], float(v)):
+                return self._ask_value(self.pending["kind"])
+            self.pending["value"] = float(v)
+            return self._confirm_pending(sure=it.confidence >= CONFIDENT)
+        if n == "set_destination":
+            found = a.get("place")
+            if not hasattr(found, "spoken"):
+                lt = self.store.trucks[self.truck_id]
+                found = places.best(str(found or a.get("phrase") or ""), L, lt.position())
+                if found is None:
+                    return self._dest_unknown(str(a.get("place") or a.get("phrase") or ""))
+            return self._set_destination(found)
+        if n == "destination_unknown":
+            return self._dest_unknown(str(a.get("phrase", "")))
+        if n == "hazard_still_there":
+            return self._vote(True)
+        if n == "hazard_gone":
+            return self._vote(False)
+        if n == "reported_hazards":
+            return self._reported(str(a.get("text", "")), a.get("kind"))
+        if n == "help":
+            return self._help()
+        if n == "reroute":
+            return self._reroute(asked=True)
+        if n == "pause":
             self.store.pause(self.truck_id, True)
             return Reply(_t(L, "Paused.", "रोक दिया।", "நிறுத்தினேன்.", "ನಿಲ್ಲಿಸಿದೆ."), L, [TripState(status="paused")], "pause")
-        if _has(text, W["resume"]):
+        if n == "resume":
             self.store.pause(self.truck_id, False)
             return Reply(_t(L, "Moving again.", "फिर से चल पड़े।", "மீண்டும் புறப்பட்டோம்.", "ಮತ್ತೆ ಹೊರಟಿದ್ದೇವೆ."), L, [TripState(status="driving")], "resume")
-        if _has(text, W["far"]) and not _has(text, ["start", "शुरू", "தொடங்கு"]):
+        if n == "how_far":
             return self._how_far()
-        if _has(text, W["ahead"]) or (kind and is_question):
+        if n == "whats_ahead":
             return self._ahead()
-        if _has(text, W["start"]):
+        if n == "start_trip":
             return self._start_trip()
-        if _has(text, ["why", "क्यों", "kyon", "kyu", "ஏன்"]) and self.last_warning:
-            return Reply(self.last_warning, L, [], "why")
-        small = self._smalltalk(text)
-        if small:
-            return small
+        if n == "why":
+            if self.last_warning:
+                return Reply(self.last_warning, L, [], "why")
+            return self._ahead()
         return self._fallback()
+
 
     # ─── destinations ─────────────────────────────────────────────────
 
@@ -472,23 +805,19 @@ class CoPilot:
             f" ಎಚ್ಚರ: ಈ ದಾರಿಯ {num(km, L)} ಕಿಲೋಮೀಟರ್ {name} ನಲ್ಲಿ ಬರುತ್ತದೆ, {window} ನಿರ್ಬಂಧ ಇದೆ." + (" ಇದು ಮಾದರಿ ನಿಯಮ, ದಯವಿಟ್ಟು ಸ್ಥಳೀಯ ಸಂಚಾರ ಪೊಲೀಸರನ್ನು ಕೇಳಿ." if sample else ""),
         )
 
-    def _try_destination(self, text: str) -> Reply | None:
-        phrase, certain = parse_destination(text)
-        if not phrase:
-            return None
+    def _dest_unknown(self, phrase: str) -> Reply:
+        L = self.lang
+        return Reply(
+            _t(L, f"I couldn't find {phrase}. Please say the town name again.",
+               f"{phrase} नहीं मिला। कृपया शहर का नाम फिर से बोलिए।",
+               f"{phrase} கிடைக்கவில்லை. ஊரின் பெயரை மீண்டும் சொல்லுங்கள்.",
+               f"{phrase} ಸಿಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಊರಿನ ಹೆಸರನ್ನು ಮತ್ತೆ ಹೇಳಿ."),
+            L, [], "destination_unknown",
+        )
+
+    def _set_destination(self, found) -> Reply:
         L = self.lang
         lt = self.store.trucks[self.truck_id]
-        found = places.best(phrase, L, lt.position())
-        if found is None:
-            if not certain:
-                return None
-            return Reply(
-                _t(L, f"I couldn't find {phrase}. Please say the town name again.",
-                   f"{phrase} नहीं मिला। कृपया शहर का नाम फिर से बोलिए।",
-                   f"{phrase} கிடைக்கவில்லை. ஊரின் பெயரை மீண்டும் சொல்லுங்கள்.",
-                   f"{phrase} ಸಿಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಊರಿನ ಹೆಸರನ್ನು ಮತ್ತೆ ಹೇಳಿ."),
-                L, [], "destination_unknown",
-            )
         moving = lt.status in ("driving", "paused", "held")
         result = self.store.set_destination(self.truck_id, found)
         name = found.spoken(L)
@@ -537,19 +866,36 @@ class CoPilot:
 
     # ─── small talk and fallback ──────────────────────────────────────
 
-    def _smalltalk(self, text: str) -> Reply | None:
+    def _small_kind(self, text: str) -> str | None:
+        """Which bit of small talk a line is, if any (greeting, "can you hear me", thanks...)."""
+        n = len(text.split())
+        for kind in ("hear", "thanks", "bye", "who", "howru"):
+            if _has(text, SMALL[kind]):
+                return kind
+        if _has(text, SMALL["greet"]) and n <= 6:
+            return "greet"
+        if self.role == "driver" and _has(text, SMALL["tired"]):
+            return "tired"
+        if self.role == "driver" and _has(text, SMALL["whereami"]):
+            return "whereami"
+        if _has(text, SMALL["offtopic"]):
+            return "offtopic"
+        if n <= 3 and _has(text, SMALL["ack"] + W["yes"]):
+            return "ack"
+        return None
+
+    def _small_reply(self, kind: str) -> Reply | None:
         """Greetings, "can you hear me", thanks and the like. Short, warm, and always
         ends by pointing back at what the co-pilot is for."""
         L = self.lang
-        n = len(text.split())
         manager = self.role == "manager"
-        if _has(text, SMALL["hear"]):
+        if kind == "hear":
             return Reply(_t(L, "Yes, I can hear you clearly. Go ahead.", "जी, आपकी आवाज़ साफ़ सुनाई दे रही है। बोलिए।", "ஆமா, உங்க குரல் தெளிவா கேக்குது. சொல்லுங்க.", "ಹೌದು, ನಿಮ್ಮ ಧ್ವನಿ ಸ್ಪಷ್ಟವಾಗಿ ಕೇಳುತ್ತಿದೆ. ಹೇಳಿ."), L, intent="hear")
-        if _has(text, SMALL["thanks"]):
+        if kind == "thanks":
             return Reply(_t(L, "Any time. Drive safe.", "कोई बात नहीं। सुरक्षित चलाइए।", "பரவாயில்லை. பாதுகாப்பா ஓட்டுங்க.", "ಯಾವಾಗ ಬೇಕಾದರೂ. ಸುರಕ್ಷಿತವಾಗಿ ಚಲಾಯಿಸಿ."), L, intent="thanks")
-        if _has(text, SMALL["bye"]):
+        if kind == "bye":
             return Reply(_t(L, "Bye. Drive safe, I'm here when you need me.", "ठीक है, अलविदा। सुरक्षित चलाइए, ज़रूरत हो तो बुलाइए।", "சரி, பை. பாதுகாப்பா ஓட்டுங்க, தேவைனா கூப்பிடுங்க.", "ಬೈ. ಸುರಕ್ಷಿತವಾಗಿ ಚಲಾಯಿಸಿ, ಬೇಕಾದಾಗ ನಾನು ಇಲ್ಲೇ ಇದ್ದೇನೆ."), L, intent="bye")
-        if _has(text, SMALL["who"]):
+        if kind == "who":
             what = _t(
                 L,
                 "the fleet desk assistant. I answer questions about trips, warnings and diesel." if manager else "Saathi, your truck co-pilot. I keep you off roads your truck can't pass, and I save hazards drivers report.",
@@ -557,30 +903,30 @@ class CoPilot:
                 "ஃப்ளீட் டெஸ்க் உதவியாளர். பயணங்கள், எச்சரிக்கைகள், டீசல் பற்றி கேளுங்க." if manager else "சாத்தி, உங்க லாரி கோ-பைலட். உங்க லாரி போக முடியாத வழிகளை தவிர்க்கிறேன், டிரைவர்கள் சொல்லும் ஆபத்துகளை சேமிக்கிறேன்.", "ಫ್ಲೀಟ್ ಡೆಸ್ಕ್ ಸಹಾಯಕ. ಪ್ರಯಾಣ, ಎಚ್ಚರಿಕೆ ಮತ್ತು ಡೀಸೆಲ್ ಬಗ್ಗೆ ಕೇಳಿ." if manager else "ಸಾಥಿ, ನಿಮ್ಮ ಲಾರಿಯ ಕೋ-ಪೈಲಟ್. ನಿಮ್ಮ ಲಾರಿ ಹೋಗಲಾಗದ ರಸ್ತೆಗಳಿಂದ ದೂರವಿಡುತ್ತೇನೆ, ಚಾಲಕರು ತಿಳಿಸುವ ಅಪಾಯಗಳನ್ನು ಉಳಿಸುತ್ತೇನೆ.",
             )
             return Reply(_t(L, "I'm ", "मैं ", "நான் ", "ನಾನು ") + what, L, intent="who")
-        if _has(text, SMALL["howru"]):
+        if kind == "howru":
             return Reply(_t(L, "I'm good, thanks. How can I help?", "मैं ठीक हूँ, शुक्रिया। बताइए, क्या मदद करूँ?", "நான் நல்லா இருக்கேன். என்ன உதவி வேணும்?", "ನಾನು ಚೆನ್ನಾಗಿದ್ದೇನೆ, ಧನ್ಯವಾದ. ಏನು ಸಹಾಯ ಮಾಡಲಿ?"), L, intent="howru")
-        if _has(text, SMALL["greet"]) and n <= 6:
+        if kind == "greet":
             first = TRUCKS[self.truck_id].driver.split()[0]
             who = {"hi": self._hi_name(first) + " जी", "ta": self._ta_name(first), "kn": self._kn_name(first)}.get(L, first)
             if manager:
                 return Reply(_t(L, "Hello. Ask me about trips, warnings, diesel or a driver.", "नमस्ते। ट्रिप, चेतावनी, डीज़ल या किसी ड्राइवर के बारे में पूछिए।", "வணக்கம். பயணங்கள், எச்சரிக்கைகள், டீசல், டிரைவர் பற்றி கேளுங்க.", "ನಮಸ್ಕಾರ. ಪ್ರಯಾಣ, ಎಚ್ಚರಿಕೆ, ಡೀಸೆಲ್ ಅಥವಾ ಚಾಲಕರ ಬಗ್ಗೆ ಕೇಳಿ."), L, intent="greet")
             return Reply(_t(L, f"Hello {first}. Ready when you are. Say start trip.", f"नमस्ते {who}। मैं तैयार हूँ। बोलिए, सफ़र शुरू करो।", f"வணக்கம் {who}. நான் தயார். பயணம் தொடங்கு என்று சொல்லுங்க.", f"ನಮಸ್ಕಾರ {self._kn_name(first)}. ನೀವು ಸಿದ್ಧರಾದಾಗ ನಾನೂ ಸಿದ್ಧ. ಪ್ರಯಾಣ ಪ್ರಾರಂಭಿಸು ಎಂದು ಹೇಳಿ."), L, intent="greet")
-        if _has(text, SMALL["tired"]) and not manager:
+        if kind == "tired" and not manager:
             return Reply(
                 _t(L, "If you feel sleepy, please pull over at the next safe spot and rest. I'll be here.", "अगर नींद आ रही है तो अगली सुरक्षित जगह पर गाड़ी रोककर थोड़ा आराम कर लीजिए। मैं यहीं हूँ।", "தூக்கம் வந்தா அடுத்த பாதுகாப்பான இடத்துல நிறுத்தி ஓய்வு எடுங்க. நான் இங்கதான் இருக்கேன்.", "ನಿದ್ದೆ ಬಂದರೆ ದಯವಿಟ್ಟು ಮುಂದಿನ ಸುರಕ್ಷಿತ ಜಾಗದಲ್ಲಿ ಲಾರಿ ನಿಲ್ಲಿಸಿ ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ. ನಾನು ಇಲ್ಲೇ ಇರುತ್ತೇನೆ."),
                 L, intent="tired",
             )
-        if not manager and _has(text, SMALL["whereami"]):
+        if kind == "whereami" and not manager:
             lat, lng = self.store.trucks[self.truck_id].position()
             near = nearest_place(lat, lng)
             where = place(near, L)
             return Reply(_t(L, f"You're near {where}.", f"आप {where} के पास हैं।", f"நீங்க {where} அருகில் இருக்கீங்க.", f"ನೀವು {where} ಬಳಿ ಇದ್ದೀರಿ."), L, [FocusMap(lat=lat, lng=lng, zoom=13)], "whereami")
-        if _has(text, SMALL["offtopic"]):
+        if kind == "offtopic":
             return Reply(
                 _t(L, "I can't do that one, I only help with the road. Ask what's ahead or how far.", "वो मैं नहीं कर सकता, मैं सिर्फ़ सड़क में मदद करता हूँ। पूछिए आगे क्या है या कितना दूर है।", "அது என்னால முடியாது, நான் சாலைக்கு மட்டும்தான் உதவுவேன். முன்னால் என்ன, எவ்வளவு தூரம்னு கேளுங்க.", "ಅದು ನನ್ನಿಂದ ಆಗುವುದಿಲ್ಲ, ನಾನು ರಸ್ತೆಯ ವಿಷಯದಲ್ಲಿ ಮಾತ್ರ ಸಹಾಯ ಮಾಡುತ್ತೇನೆ. ಮುಂದೆ ಏನಿದೆ ಅಥವಾ ಎಷ್ಟು ದೂರ ಎಂದು ಕೇಳಿ."),
                 L, intent="offtopic",
             )
-        if n <= 3 and _has(text, SMALL["ack"] + W["yes"]):
+        if kind == "ack":
             return Reply(_t(L, "Okay.", "ठीक है।", "சரி.", "ಸರಿ."), L, intent="ack")
         return None
 
@@ -894,25 +1240,44 @@ class CoPilot:
                 return kind
         return None
 
-    def _start_report(self, kind: str, text: str) -> Reply:
+    @staticmethod
+    def _plausible(kind: str, value: float) -> bool:
+        """A height over 10 m or a weight under 1 t is a mishearing, not a limit."""
+        if kind == "low_clearance":
+            return 1.5 <= value <= 10
+        if kind == "weight_limit":
+            return 1 <= value <= 80
+        return True
+
+    def _ask_value(self, kind: str) -> Reply:
+        L = self.lang
+        p = self.pending or {}
+        q = (
+            _t(L, "How high is it, in metres?", "कितनी ऊँचाई है, मीटर में?", "எவ்வளவு உயரம், மீட்டரில்?", "ಎಷ್ಟು ಎತ್ತರ, ಮೀಟರ್‌ಗಳಲ್ಲಿ?")
+            if kind == "low_clearance"
+            else _t(L, "What is the limit, in tonnes?", "कितने टन की सीमा है?", "எத்தனை டன் வரம்பு?", "ಮಿತಿ ಎಷ್ಟು, ಟನ್‌ಗಳಲ್ಲಿ?")
+        )
+        actions: list[Action] = [FocusMap(lat=p["lat"], lng=p["lng"], zoom=14)] if p else []
+        return Reply(q, L, actions, "report_ask_value")
+
+    def _start_report(self, kind: str, text: str, value: float | None = None, sure: bool = True) -> Reply:
+        """Hold a hazard report and read it back. Nothing is saved until the driver says yes."""
         lt = self.store.trucks[self.truck_id]
         lat, lng = lt.position()
-        value = parse_number(text) if kind in ("low_clearance", "weight_limit") else None
-        # A height over 10 m or a weight under 1 t is a mishearing, not a limit.
-        if kind == "low_clearance" and value is not None and not (1.5 <= value <= 10):
+        if kind not in ("low_clearance", "weight_limit"):
             value = None
-        if kind == "weight_limit" and value is not None and not (1 <= value <= 80):
+        elif value is None and text:
+            value = parse_number(text)
+            if value is None:
+                value = parse_number(hearing.repair(text))
+        if value is not None and not self._plausible(kind, float(value)):
             value = None
-        self.pending = {"kind": kind, "value": value, "lat": lat, "lng": lng, "ref": uuid.uuid4().hex, "text": text}
+        self.awaiting = None
+        self.pending = {"kind": kind, "value": None if value is None else float(value), "lat": lat, "lng": lng,
+                        "ref": uuid.uuid4().hex, "text": text, "at": self.clock()}
         if value is None and kind in ("low_clearance", "weight_limit"):
-            L = self.lang
-            q = (
-                _t(L, "How high is it, in metres?", "कितनी ऊँचाई है, मीटर में?", "எவ்வளவு உயரம், மீட்டரில்?", "ಎಷ್ಟು ಎತ್ತರ, ಮೀಟರ್‌ಗಳಲ್ಲಿ?")
-                if kind == "low_clearance"
-                else _t(L, "What is the limit, in tonnes?", "कितने टन की सीमा है?", "எத்தனை டன் வரம்பு?", "ಮಿತಿ ಎಷ್ಟು, ಟನ್‌ಗಳಲ್ಲಿ?")
-            )
-            return Reply(q, L, [FocusMap(lat=lat, lng=lng, zoom=14)], "report_ask_value")
-        return self._confirm_pending()
+            return self._ask_value(kind)
+        return self._confirm_pending(sure=sure)
 
     def _pending_label(self, L: str) -> str:
         p = self.pending or {}
@@ -924,13 +1289,22 @@ class CoPilot:
             lbl = f"{lbl}, {num(p['value'], L)} {unit}"
         return lbl
 
-    def _confirm_pending(self) -> Reply:
+    def _confirm_pending(self, sure: bool = True) -> Reply:
         L = self.lang
         p = self.pending
         assert p is not None
+        p["at"] = self.clock()
         near = nearest_place(p["lat"], p["lng"])
         where = place(near, L)
+        lbl = self._pending_label(L)
+        # Not sure what was heard: ask "did you say ...?" rather than state it.
         text = _t(
+            L,
+            f"Did you say {lbl}, near {where}? Say yes to save it for all drivers.",
+            f"क्या आपने कहा {lbl}, {where} के पास? हाँ बोलिए तो सभी ड्राइवरों के लिए सेव कर दूँगा।",
+            f"{lbl}, {where} அருகில்னு சொன்னீங்களா? ஆமான்னு சொன்னா எல்லா டிரைவர்களுக்கும் சேமிப்பேன்.",
+            f"{lbl}, {where} ಬಳಿ ಎಂದು ಹೇಳಿದಿರಾ? ಹೌದು ಎಂದರೆ ಎಲ್ಲಾ ಚಾಲಕರಿಗಾಗಿ ಉಳಿಸುತ್ತೇನೆ.",
+        ) if not sure else _t(
             L,
             f"{self._pending_label(L).capitalize()}, near {where}. Save it for all drivers?",
             f"{self._pending_label(L)}, {where} के पास। सभी ड्राइवरों के लिए सेव करूँ?",
@@ -1053,31 +1427,53 @@ class CoPilot:
             return f"T{m.group(1)}"
         return None
 
-    def _manager(self, text: str) -> Reply:
-        L = self.lang
-        stats = self.store.fleet_stats()
+    def _classify_manager(self, text: str) -> Intent:
+        self._expire()
+        if self.awaiting:
+            if _has(text, W["no"]):
+                return Intent("no", {}, 0.9)
+            if _has(text, W["yes"]):
+                return Intent("yes", {}, 0.9)
         tid = self._which_truck(text)
         if tid and not _has(text, W["all"]):
-            return self._truck_detail(tid, stats)
+            return Intent("truck_detail", {"truck": tid}, 0.85)
         if _has(text, W["all"]):
+            return Intent("show_all", {}, 0.85)
+        for name, words in (("warnings", W["warnings"]), ("driver_reports", W["reports"]), ("fuel", W["fuel"]),
+                            ("where_trucks", W["where"]), ("distance", W["distance"])):
+            if _has(text, words):
+                return Intent(name, {}, 0.85)
+        if _has(text, W["summary"]) or _has(text, W["help"]):
+            return Intent("summary", {}, 0.85)
+        small = self._small_kind(text)
+        if small:
+            return Intent("smalltalk", {"kind": small}, 0.85)
+        return Intent("unknown", {}, 0.0)
+
+    def _execute_manager(self, it: Intent) -> Reply:
+        L = self.lang
+        stats = self.store.fleet_stats()
+        n = it.name
+        if n == "truck_detail" and it.args.get("truck") in TRUCKS:
+            return self._truck_detail(it.args["truck"], stats)
+        if n == "show_all":
             return Reply(
                 _t(L, "Showing all trucks.", "सभी ट्रक दिखा रहे हैं।", "எல்லா லாரிகளையும் காட்டுகிறேன்.", "ಎಲ್ಲಾ ಲಾರಿಗಳನ್ನು ತೋರಿಸುತ್ತಿದ್ದೇನೆ."),
                 L, [FleetFilter(truck_ids=list(TRUCKS), metric="km", title="All trucks")], "all",
             )
-        if _has(text, W["warnings"]):
+        if n == "warnings":
             return self._warnings(stats)
-        if _has(text, W["reports"]):
+        if n == "driver_reports":
             return self._reports()
-        if _has(text, W["fuel"]):
+        if n == "fuel":
             return self._fuel(stats)
-        if _has(text, W["where"]):
+        if n == "where_trucks":
             return self._where()
-        if _has(text, W["distance"]):
+        if n == "distance":
             return self._distance(stats)
-        if _has(text, W["summary"]) or _has(text, W["help"]):
+        if n == "summary":
             return self._summary(stats)
-        small = self._smalltalk(text)
-        return small or self._fallback()
+        return self._fallback()
 
     def _summary(self, s: dict) -> Reply:
         L = self.lang

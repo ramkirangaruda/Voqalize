@@ -50,6 +50,12 @@ services:
         sync: false
       - key: VOQALIZE_AGENT_SECRET
         sync: false
+      # Free speech understanding (docs/noisy-cab.md). Free plans, no card. Leave empty to
+      # run on the keyword rules alone.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
 
   - type: keyvalue
     name: highway-saathi-live

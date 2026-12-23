@@ -215,6 +215,8 @@ def test_still_there_and_gone_after_an_approach_alert():
     c.last_approach = r.id
     assert c.handle("it's still there").intent == "vote" and r.confirms == 2
     c.last_approach = r.id
-    c.handle("it's gone")
+    # "Gone" changes what every driver is warned about, so it is read back first.
+    assert c.handle("it's gone").intent == "confirm_ask" and r.disputes == 0
+    assert c.handle("yes").intent == "vote"
     assert r.disputes == 1
     assert c.handle("it's gone").intent != "vote"  # nothing pending now

@@ -234,13 +234,18 @@ See `.env.example` for every variable.
   and English, with Rohan's voice for all of them. When the reply language changes, both
   legs move together in one `configure`. Hindi, Tamil and Kannada replies spell numbers
   as words ("साढ़े तीन", "மூன்றரை", "ಮೂರೂವರೆ") so the voice reads them naturally.
-- **Deterministic safety logic.** Intents are keyword rules in all four languages
-  (with greetings, small talk and a fallback that lists what you can say), not a
-  language model, so a restriction check or a reroute is repeatable and
-  testable. Reports are idempotent (a retried turn does not save twice).
-- **Optional LLM fallback.** If `LLM_API_KEY` is set, lines the rules can't place are
-  answered in words by an OpenAI-compatible model. It cannot reroute, save or change
-  fleet data.
+- **Free speech in a noisy cab.** A driver can say anything, in any mix of Hindi,
+  Kannada, Tamil and English. A free language model (Gemini Flash-Lite, or Groq; no card)
+  reads each line with the conversation so far and *chooses the co-pilot's tool* and its
+  arguments, expecting misheard words ("pool" for pul, "for meter" for four metres). The
+  keyword rules read the same line in parallel and answer alone when the model is slow,
+  out of free quota or offline. Noise turned into text and the agent's own voice coming
+  back through the mic are dropped. Details: [docs/noisy-cab.md](docs/noisy-cab.md).
+- **One safety gate, whoever understood.** The model only picks a tool; the co-pilot's
+  own code runs it. Unsure readings are asked about ("Should I start the trip?", with
+  Yes/No on screen), an unclear yes is asked again, and anything every driver will see (a
+  new hazard, "it's gone") is read back and needs a yes, every time. Restriction checks
+  and rerouting stay deterministic and testable. Reports are idempotent.
 - **Text mode is the same code.** `/api/chat` runs the identical `CoPilot` and
   returns the same actions as JSON.
 
@@ -277,7 +282,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Part | Status |
 |---|---|
 | Voqalize voice call (speech in, speech out, screen actions) | **Real**, once the Voqalize keys are set. Without keys the same code runs in text mode. |
-| Understanding Hindi, Tamil, Kannada and English | **Real**, keyword rules in all four scripts plus romanised Hindi. Not a language model, so phrasing outside the word lists falls back to "say that again". |
+| Understanding Hindi, Tamil, Kannada and English | **Real.** With a free model key set, free speech is read by the model (it picks the tool); without one, or when it is slow or out of quota, keyword rules in all four scripts plus romanised Hindi answer. Tested on synthetic noisy text, **not yet on real cab audio**. |
 | Truck-aware routing (height, weight, axle load, truck bans, time windows) | **Real** code, A\* over a road graph. |
 | Roads | **Real OpenStreetMap roads** after `tools/fetch_osm.py` has been run. Without that file the app uses a hand-drawn 14-junction Delhi NCR network that is not survey data, and the Bengaluru truck (T4) is not available. |
 | Restrictions from OpenStreetMap | **Real tags**, but sparse: most Indian low bridges and truck bans are not mapped. |
@@ -292,7 +297,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Android app | **Working test build**, tried on one phone (Android 15). Not tested in a moving truck yet. |
 | Turn-by-turn steps | **Real**, worked out from the route's road pieces (junctions, slip roads, name changes). No lane data, and OpenStreetMap junction detail in India is uneven, so an odd "U-turn" or a missed slight turn is possible. |
 | Map tiles | **Real** OpenStreetMap data drawn from OpenFreeMap's free tiles; plain OpenStreetMap tiles are the fallback if those cannot be reached. |
-| Cab noise | **Not solved.** Voqalize has no documented noise suppression; we keep replies short and put details on screen. |
+| Cab noise | **Mitigated, not measured.** The Android app opens the mic in phone-call mode (the phone's echo canceller and noise suppressor), prefers a Bluetooth or wired headset, and drops noise and echo lines; misheard words are handled as above. How well this works over a real engine needs the field test in docs/noisy-cab.md. |
 
 ## Layout
 
@@ -303,12 +308,16 @@ backend/
   app/places.py     destination search: built-in list + Nominatim
   app/store.py      shared state, SQLite, simulation, fleet stats
   app/lang.py       language detection, number parsing and number words
-  app/copilot.py    the conversation: intents, replies, screen actions
+  app/copilot.py    the conversation: intents, the safety gate, replies, screen actions
+  app/understand.py free speech: the language model picks the tool, rules as the floor
+  app/llm.py        free model providers (Gemini, Groq, ...), quotas, fallback
+  app/hearing.py    noise and echo lines, misheard-word repair
   app/actions.py    Voqalize Action classes (the page contract)
   app/brain.py      the Voqalize Brain
   app/main.py       FastAPI: pages, API, /brain, Cortex, sessions.connect
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
 tools/fetch_osm.py  downloads and caches the road data
+tools/noisy_eval.py synthetic noisy-speech benchmark (rules only, or with the model)
 backend/data/       roads.json.gz (you build it), local_rules.json (city truck hours)
 frontend/
   index.html, driver.html, fleet.html

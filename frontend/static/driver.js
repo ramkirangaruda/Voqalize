@@ -860,7 +860,20 @@ const actions = {
     if (p.level !== "info") chime(p.level);
   },
   confirm_report(p) {
-    $("confirmTitle").textContent = `${t().report}: ${p.label}?`;
+    const L = t();
+    $("confirmTitle").textContent = `${L.report}: ${p.label}?`;
+    $("confirmYes").textContent = L.yes;
+    $("confirmNo").textContent = L.no;
+    $("confirmSub").textContent = L.confirmSave;
+    $("confirm").className = "show";
+  },
+  ask_confirm(p) {
+    // "Should I start the trip?": the same card with Yes / No, so a driver in a loud cab can tap.
+    const L = t();
+    $("confirmTitle").textContent = p.question;
+    $("confirmYes").textContent = L.askYes;
+    $("confirmNo").textContent = L.askNo;
+    $("confirmSub").textContent = "";
     $("confirm").className = "show";
   },
   clear_card() {

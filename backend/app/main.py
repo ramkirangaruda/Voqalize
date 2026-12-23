@@ -8,8 +8,9 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
   Cortex relay from this same process (no public ``wss://`` route needed).
 - Otherwise the brain is served inbound at ``/brain`` for an agent whose
   ``brain_url`` points here (``wss://<host>/brain``).
-- ``LLM_API_KEY`` (or ``OPENAI_API_KEY``), ``LLM_BASE_URL``, ``LLM_MODEL``: optional
-  language-model fallback for lines the keyword rules cannot place (words only).
+- ``GEMINI_API_KEY`` / ``GROQ_API_KEY`` (free plans, no card) or ``LLM_API_KEY``: a
+  language model reads each noisy line and picks the co-pilot's tool; the keyword rules
+  answer when it is slow or out of quota (see llm.py and understand.py).
 - ``COPILOT_DB``: SQLite file for restrictions, events and trips (default in memory).
 - ``SIM_FACTOR``: simulated seconds per real second (default 20).
 """
@@ -42,7 +43,7 @@ from voqalize.sdk import SessionRejected, run_session, serve
 from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
-from . import llm
+from . import llm, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
 from .retrieval import retrieve
@@ -50,7 +51,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.5.0"
+VERSION = "0.7.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
@@ -506,6 +507,7 @@ class ChatBody(BaseModel):
     lang: str | None = None
     text: str = ""
     greet: bool = False
+    heard_lang: str | None = None  # the recogniser's language tag, when the page has one
 
 
 @app.post("/api/chat")
@@ -518,17 +520,22 @@ async def chat(body: ChatBody) -> dict:
         _chats[key] = (CoPilot(store, body.role, body.truck_id, body.lang), now)
     cp, _ = _chats[key]
     _chats[key] = (cp, now)
-    reply = cp.greet() if body.greet else await asyncio.to_thread(cp.handle, body.text)
-    if reply.intent == "fallback" and llm.enabled():
-        said = await llm.answer(body.text, reply.lang, cp.role, cp.truck_id)
-        if said:
-            reply.text, reply.intent = said, "llm"
+    reply = cp.greet() if body.greet else await understand.respond(cp, body.text, body.heard_lang or "")
     return {
         "text": reply.text,
         "lang": reply.lang,
         "intent": reply.intent,
         "actions": [action_json(a) for a in reply.actions],
+        "understood": reply.understood,
+        "via": reply.via,
     }
+
+
+@app.get("/api/understanding")
+async def understanding_status() -> dict:
+    """Which free language models are set up, and how they are doing (calls, failures,
+    free-quota use, last error). With none, every turn is answered by the keyword rules."""
+    return {"enabled": llm.enabled(), "mode": os.environ.get("LLM_MODE", "assist"), "providers": llm.status()}
 
 
 # ─── voice mode: mint a Voqalize session ─────────────────────────────────
