@@ -510,7 +510,7 @@ class CoPilot:
                 L, [], "destination_no_route",
             )
         km, mins = result["km"], result["minutes"]
-        via = self._main_roads(result.get("main_roads") or result.get("new_roads") or [], L)
+        via = self._main_roads(self.store.trucks[self.truck_id].route, L)
         if moving:
             text_ = _t(
                 L,
@@ -692,7 +692,7 @@ class CoPilot:
         return ShowRoute(
             truck_id=self.truck_id,
             points=[[round(a, 5), round(b, 5)] for a, b in lt.route.points],
-            roads=lt.route.roads,
+            roads=lt.route.main_roads(),
             km=round(lt.route.km, 1),
             minutes=round(lt.route.hours * 60),
             rerouted=rerouted,
@@ -700,9 +700,9 @@ class CoPilot:
             destination=lt.dest.name if lt.dest else "",
         )
 
-    def _main_roads(self, roads: list[str], lang: str, limit: int = 2) -> str:
-        # Prefer the named highways over short links.
-        picked = [r for r in roads if r not in ("NH44", "Bahadurgarh link")][:limit] or roads[:limit]
+    def _main_roads(self, route, lang: str, limit: int = 2) -> str:
+        """The two roads that carry most of the route, in driving order, said aloud."""
+        picked = route.main_roads(limit) if route is not None else []
         joiner = _t(lang, " and ", " और ", " மற்றும் ", " ಮತ್ತು ")
         return joiner.join(road(r, lang) for r in picked)
 
@@ -725,7 +725,7 @@ class CoPilot:
         ]
         km = lt.route.km
         mins = round(lt.route.hours * 60)
-        via = self._main_roads(lt.route.roads_by_km, L)
+        via = self._main_roads(lt.route, L)
         dest = self._dest_name(L)
         actions: list[Action] = [a for a in [self._route_action(avoided=[r.id for r in avoided])] if a]
         actions.append(TripState(status="driving"))
@@ -752,23 +752,30 @@ class CoPilot:
     def _why_blocked(self, r: Restriction, L: str) -> str:
         t = TRUCKS[self.truck_id]
         rd = road(geo.EDGES[r.edge_id].road, L) if r.edge_id else ""
+        near_en = ""
+        if geo.DATASET != "demo" and rd:
+            # A long road such as Hosur Road can be closed to trucks in town and still be the
+            # route outside it: say where, so "avoiding Hosur Road ... via NH44 Hosur Road" makes sense.
+            pl = place(nearest_place(r.lat, r.lng), L)
+            near_en = f" near {pl}"
+            rd = {"hi": f"{pl} के पास {rd}", "ta": f"{pl} அருகே {rd}", "kn": f"{pl} ಬಳಿ {rd}"}.get(L, rd)
         if r.kind == "low_clearance":
             return _t(
                 L,
-                f"Your truck is {num(t.height_m, L)} metres tall and the {rd} underpass is {num(r.value, L)} metres, so I'm avoiding it.",
+                f"Your truck is {num(t.height_m, L)} metres tall and the {rd} underpass{near_en} is {num(r.value, L)} metres, so I'm avoiding it.",
                 f"आपका ट्रक {num(t.height_m, L)} मीटर ऊँचा है और {rd} पर पुल {num(r.value, L)} मीटर का है, इसलिए वो रास्ता छोड़ रहे हैं।",
                 f"உங்கள் லாரி {num(t.height_m, L)} மீட்டர் உயரம், {rd} பாலம் {num(r.value, L)} மீட்டர் தான், அதனால் அந்த வழியை தவிர்க்கிறேன்.", f"ನಿಮ್ಮ ಲಾರಿ {num(t.height_m, L)} ಮೀಟರ್ ಎತ್ತರ, {rd} ಅಂಡರ್‌ಪಾಸ್ {num(r.value, L)} ಮೀಟರ್, ಹಾಗಾಗಿ ಅದನ್ನು ತಪ್ಪಿಸುತ್ತಿದ್ದೇನೆ.",
             )
         if r.kind == "weight_limit":
             return _t(
                 L,
-                f"Your truck weighs {num(t.gvw_t, L)} tonnes and the {rd} limit is {num(r.value, L)}, so I'm avoiding it.",
+                f"Your truck weighs {num(t.gvw_t, L)} tonnes and the {rd} limit{near_en} is {num(r.value, L)}, so I'm avoiding it.",
                 f"आपका ट्रक {num(t.gvw_t, L)} टन का है और {rd} पर सीमा {num(r.value, L)} टन है, इसलिए वो रास्ता छोड़ रहे हैं।",
                 f"உங்கள் லாரி {num(t.gvw_t, L)} டன், {rd} வரம்பு {num(r.value, L)} டன், அதனால் அந்த வழியை தவிர்க்கிறேன்.", f"ನಿಮ್ಮ ಲಾರಿ {num(t.gvw_t, L)} ಟನ್ ತೂಕ, {rd} ಮಿತಿ {num(r.value, L)}, ಹಾಗಾಗಿ ಅದನ್ನು ತಪ್ಪಿಸುತ್ತಿದ್ದೇನೆ.",
             )
         return _t(
             L,
-            f"{label(r.kind, L).capitalize()} on {rd}, so I'm avoiding it.",
+            f"{label(r.kind, L).capitalize()} on {rd}{near_en}, so I'm avoiding it.",
             f"{rd} पर {label(r.kind, L)} है, इसलिए वो रास्ता छोड़ रहे हैं।",
             f"{rd} இல் {label(r.kind, L)}, அதனால் அந்த வழியை தவிர்க்கிறேன்.", f"{rd} ನಲ್ಲಿ {label(r.kind, L)} ಇದೆ, ಹಾಗಾಗಿ ಆ ದಾರಿ ತಪ್ಪಿಸುತ್ತಿದ್ದೇನೆ.",
         )
@@ -776,7 +783,7 @@ class CoPilot:
     def _ahead(self) -> Reply:
         L = self.lang
         t = TRUCKS[self.truck_id]
-        items = self.store.restrictions_on_route(self.truck_id)[:2]
+        items = self.store.restrictions_on_route(self.truck_id, distinct=True)[:2]
         lt = self.store.trucks[self.truck_id]
         if lt.status == "idle":
             items = items[:2]
@@ -843,7 +850,7 @@ class CoPilot:
                 _t(L, "This is already the fastest legal route for your truck.", "आपके ट्रक के लिए यही सबसे तेज़ सही रास्ता है।", "உங்கள் லாரிக்கு இதுதான் வேகமான சரியான வழி.", "ಇದು ನಿಮ್ಮ ಲಾರಿಗೆ ಈಗಾಗಲೇ ಅತ್ಯಂತ ವೇಗದ ಸರಿಯಾದ ದಾರಿ."),
                 L, [a for a in [self._route_action()] if a], "reroute_same",
             )
-        via = self._main_roads(summary.get("main_roads") or summary["new_roads"], L)
+        via = self._main_roads(after, L)
         extra = max(0, summary.get("added_minutes", 0))
         lead = ""
         if alert_restriction is not None:

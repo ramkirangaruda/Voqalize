@@ -9,6 +9,7 @@ language. Needs openpyxl (pip install openpyxl). Run it again after wording chan
 """
 import os, sys, json, tempfile
 os.environ.setdefault("PLACES_ONLINE", "0")  # keep the test conversation offline and repeatable
+os.environ.setdefault("ROADS_FILE", "demo")  # the sheet lists the demo map's places; real roads have no KUN, MAN...
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 TMP = tempfile.mkdtemp()
 OUT_XLSX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wording-review.xlsx")
