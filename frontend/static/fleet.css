@@ -73,3 +73,30 @@ body.flt { overflow: hidden; }
 .hzlbl { margin-top: 2px; white-space: nowrap; background: #fff; color: #111; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 5px; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
 .hzlbl.block { background: #d93025; color: #fff; }
 .osm-tiles { filter: none; }
+
+/* Street-photo signs (Mapillary): unverified until someone confirms. */
+.flt .top .cnt { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #6b5ca5; color: #fff; font-size: 11px; font-weight: 800; line-height: 18px; text-align: center; }
+.utag { display: inline-block; font-size: 10.5px; font-weight: 800; letter-spacing: 0.02em; text-transform: uppercase; color: #fff; background: #6b5ca5; border-radius: 5px; padding: 1px 5px; vertical-align: 1px; }
+#signsPanel { max-height: 62vh; }
+#signsPanel h3 { margin: 12px 0 6px; font-size: 14px; }
+.signlist { display: flex; flex-direction: column; gap: 8px; }
+.sghead { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.sghead .dot { width: 12px; height: 12px; border-radius: 50%; }
+.sgnone { margin-left: 20px; }
+.sgn { display: flex; gap: 12px; border: 1.5px dashed #6b5ca5; border-radius: 12px; padding: 8px; }
+.sgn img, .sgn .nophoto { width: 150px; height: 100px; object-fit: cover; border-radius: 8px; flex: none; background: #eef1f5; display: grid; place-items: center; font-size: 26px; }
+.sgn .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.sgn .acts { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 2px; }
+.sgn input, .decided input { width: 100px; border: 1px solid #d5dae2; border-radius: 8px; padding: 5px 8px; }
+.sgn code { font-size: 11px; color: #5b6270; }
+.btn.sm { padding: 2px 8px; font-size: 12px; }
+.hz.unverified { background: #ece9f6; border: 2px dashed #6b5ca5; filter: saturate(0.6); }
+.hzq { position: absolute; top: -7px; right: -8px; width: 17px; height: 17px; border-radius: 50%; background: #6b5ca5; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center; border: 2px solid #fff; }
+.hzlbl.unverified { background: #ece9f6; color: #3b2f6b; border: 1px dashed #6b5ca5; }
+.sgheads { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 4px; }
+.sgn .where { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.sgn .where .dot, .sghead .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+#signsPanel .btn { background: #eef1f5; color: #111; border: 1px solid #d5dae2; }
+#signsPanel .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+#signsPanel .btn:disabled { opacity: .6; }
+.sgn input, .decided input { background: #fff; color: #111; }

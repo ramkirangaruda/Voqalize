@@ -1,5 +1,5 @@
-import { Agent } from "./agent.js?v=6";
-import { TRUCK_COLORS, blocksTruck, drawNetwork, escapeHtml, fanOutTrucks, HazardPins, makeMap, truckMarker } from "./map.js?v=6";
+import { Agent } from "./agent.js?v=8";
+import { TRUCK_COLORS, blocksTruck, drawNetwork, escapeHtml, fanOutTrucks, HazardPins, makeMap, truckMarker } from "./map.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -31,7 +31,7 @@ const map = makeMap("fleetmap");
 if (regionKeys.length) map.setView(REGIONS[regionKeys[0]].slice(0, 2), REGIONS[regionKeys[0]][2]);
 drawNetwork(map, { paddingTopLeft: [400, 70], paddingBottomRight: [420, 20] });
 // A pin is red on the fleet map when it stops at least one of the fleet's trucks.
-const hazards = new HazardPins(map, { blocks: (r) => Object.values(data?.trucks_live || {}).some((t) => blocksTruck(r, t)) });
+const hazards = new HazardPins(map, { blocks: (r) => !r.unverified && Object.values(data?.trucks_live || {}).some((t) => blocksTruck(r, t)) });
 const routeLayer = L.layerGroup().addTo(map);
 const truckLayer = L.layerGroup().addTo(map);
 const trucks = new Map();
@@ -126,6 +126,12 @@ function describe(e) {
       return `lane drift ${escapeHtml(d.side)} (simulated)`;
     case "restriction_alert":
       return `warned: restriction ${escapeHtml(d.restriction)} ahead`;
+    case "sign_confirm":
+      return `confirmed a street-photo <b>${escapeHtml(SIGN_KIND[d.kind] || d.kind)}</b> sign${d.value != null ? ` (${d.value})` : ""}`;
+    case "sign_dismiss":
+      return `said a street-photo ${escapeHtml(SIGN_KIND[d.kind] || d.kind)} sign is not there`;
+    case "sign_value":
+      return `added the number on a confirmed sign: ${escapeHtml(String(d.value))}`;
     default:
       return escapeHtml(e.kind);
   }
@@ -152,7 +158,7 @@ async function load() {
     const [stats, live] = await Promise.all([fetch("/api/fleet").then((r) => r.json()), fetch(`/api/state?rv=${pinsVersion}`).then((r) => r.json())]);
     // Pins come only when they changed since the version this page holds.
     if (live.restrictions) {
-      pins = live.restrictions;
+      pins = [...live.restrictions, ...(live.signs || []).map((x) => ({ ...x, unverified: true }))];
       pinsVersion = live.rv;
       pinsChanged = true;
     }
@@ -244,7 +250,10 @@ $("rows").addEventListener("click", (e) => {
   const tr = e.target.closest(".tcard");
   if (tr) actions.fleet_focus({ truck_id: tr.dataset.id });
 });
-$("detailsBtn").onclick = () => $("details").classList.toggle("show");
+$("detailsBtn").onclick = () => {
+  $("signsPanel").classList.remove("show");
+  $("details").classList.toggle("show");
+};
 $("closeDetails").onclick = () => $("details").classList.remove("show");
 $("collapse").onclick = () => {
   const m = $("assistant").classList.toggle("min");
@@ -272,6 +281,114 @@ function confirmReset() {
   return false;
 }
 
+// ── street-photo signs (Mapillary) ─────────────────────────────────────────
+const SIGN_KIND = { low_clearance: "Height limit", weight_limit: "Weight limit", axle_limit: "Axle limit", no_entry: "No trucks" };
+const UNIT = { low_clearance: "m", weight_limit: "t", axle_limit: "t" };
+const STATE = { off: "check off", checking: "checking street photos…", paused: "paused", done: "checked" };
+let signs = null;
+let renderedSigns = "";
+const thumbs = new Set(); // photos already asked for (each costs the server a Mapillary lookup)
+
+function seen(ts) {
+  return ts ? new Date(ts * 1000).toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : "unknown";
+}
+
+function signCard(x) {
+  const unit = UNIT[x.kind];
+  const showThumb = x.has_photo && (thumbs.has(x.id) || thumbs.size < 12);
+  if (showThumb) thumbs.add(x.id);
+  const img = showThumb
+    ? `<img loading="lazy" alt="Street photo of the sign" src="/api/signs/${encodeURIComponent(x.id)}/photo" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'nophoto',textContent:'📷'}))" />`
+    : `<div class="nophoto">📷</div>`;
+  const where = x.on
+    .map((o) => `<span class="dot" style="background:${TRUCK_COLORS[o.truck]}"></span>${o.truck} ${o.current ? `${o.km} km ahead` : "(a route choice)"}`)
+    .join(" · ");
+  return `<div class="sgn signrow" data-lat="${x.lat}" data-lng="${x.lng}">
+    ${img}
+    <div class="body">
+      <div><span class="utag">Unverified</span> <b>${escapeHtml(SIGN_KIND[x.kind] || x.kind)} sign</b>${x.warning_sign ? ' <span class="muted small">(warning sign, the limit is usually a little further on)</span>' : ""}</div>
+      <div class="small where">${where}</div>
+      <div class="muted small">Photo last seen ${escapeHtml(seen(x.last_seen))} · <code>${escapeHtml(x.sign)}</code></div>
+      <div class="acts">
+        ${x.photo ? `<a class="btn" href="${escapeHtml(x.photo)}" target="_blank" rel="noopener">Open photo</a>` : ""}
+        <button class="btn" data-fly>Show on map</button>
+        ${unit ? `<input data-sign-value type="number" step="0.1" min="1" max="80" placeholder="${unit} on sign" />` : ""}
+        <button class="btn primary" data-sign="${escapeHtml(x.id)}" data-ok="1">Confirm</button>
+        <button class="btn" data-sign="${escapeHtml(x.id)}" data-ok="0">Dismiss</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderSigns(force = false) {
+  if (!signs) return;
+  const st = signs.status;
+  const total = signs.signs.length;
+  $("signsCount").hidden = !total;
+  $("signsCount").textContent = total;
+  if (!$("signsPanel").classList.contains("show")) return;
+  $("signsStatus").innerHTML = st.enabled
+    ? `Mapillary check on · ${st.tiles_cached} map tiles checked · ${st.truck_signs} truck-relevant signs found in them · today ${st.used_today.tiles}/${st.budget.tiles} tiles` +
+      (st.paused_for_s ? ` · <b>paused ${Math.ceil(st.paused_for_s / 60)} min</b>${st.last_error ? ` (${escapeHtml(st.last_error)})` : ""}` : "")
+    : `<b>The street-photo check is off</b> (${escapeHtml(st.why_off || "")}). Add a free Mapillary token as <code>MAPILLARY_TOKEN</code> on the server.`;
+  // Rebuild the list only when it changed, and never under someone typing a number into it.
+  const sig = JSON.stringify([signs.signs, signs.trucks, signs.decided]);
+  const busy = [...$("signsPanel").querySelectorAll("input")].some((i) => i.value || i === document.activeElement);
+  if (!force && (sig === renderedSigns || busy)) return;
+  renderedSigns = sig;
+  const heads = Object.entries(signs.trucks)
+    .map(([tid, t]) => `<span class="sghead"><span class="dot" style="background:${TRUCK_COLORS[tid]}"></span><b>${tid}</b> <span class="muted small">${escapeHtml(STATE[t.state] || t.state)} · ${t.count} unverified${t.explained ? ` · ${t.explained} match what we know` : ""}</span></span>`)
+    .join("");
+  $("signsList").innerHTML = `<div class="sgheads">${heads}</div>` + (signs.signs.length ? signs.signs.map(signCard).join("") : '<div class="muted small">No unverified signs on the trucks\' routes.</div>');
+  $("signsDecided").innerHTML = signs.decided.length
+    ? signs.decided
+        .map((x) => {
+          const who = x.decided_by === "fleet" || !x.decided_by ? "the fleet desk" : x.decided_by;
+          const what = x.status === "confirmed" ? `Confirmed by ${escapeHtml(who)}` : `Dismissed by ${escapeHtml(who)}`;
+          const undo = x.status === "dismissed" ? ` <button class="btn sm" data-reopen="${escapeHtml(x.id)}">Undo</button>` : "";
+          const addValue = x.status === "confirmed" && UNIT[x.kind]
+            ? ` <span class="signrow"><input data-sign-value type="number" step="0.1" placeholder="${UNIT[x.kind]}" /><button class="btn sm" data-sign="${escapeHtml(x.id)}" data-ok="1">Set number</button></span>`
+            : "";
+          return `<div class="small">${escapeHtml(SIGN_KIND[x.kind] || x.kind)} sign · ${what} · ${new Date(x.decided_at * 1000).toLocaleString("en-IN")}${undo}${addValue}</div>`;
+        })
+        .join("")
+    : '<div class="muted small">Nothing confirmed or dismissed yet.</div>';
+}
+
+async function loadSigns(force = false) {
+  try {
+    signs = await (await fetch("/api/signs")).json();
+    renderSigns(force);
+  } catch {}
+}
+$("signsBtn").onclick = () => {
+  $("details").classList.remove("show");
+  $("signsPanel").classList.toggle("show");
+  renderSigns(true);
+};
+$("closeSigns").onclick = () => $("signsPanel").classList.remove("show");
+$("signsPanel").addEventListener("click", async (e) => {
+  const fly = e.target.closest("[data-fly]");
+  if (fly) {
+    const c = fly.closest(".sgn");
+    map.flyTo([+c.dataset.lat, +c.dataset.lng], 16, { duration: 1.2 });
+    return;
+  }
+  const re = e.target.closest("[data-reopen]");
+  if (re) {
+    re.disabled = true;
+    await fetch(`/api/signs/${encodeURIComponent(re.dataset.reopen)}/reopen`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ by: "fleet" }) }).catch(() => {});
+    loadSigns(true);
+    load();
+  }
+});
+document.addEventListener("sign-decided", () => {
+  loadSigns(true);
+  load();
+});
+
 renderChips();
 load().then(() => agent.greet());
+loadSigns();
+setInterval(loadSigns, 6000);
 setInterval(load, 2000);

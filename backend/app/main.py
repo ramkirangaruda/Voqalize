@@ -12,6 +12,9 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
   language-model fallback for lines the keyword rules cannot place (words only).
 - ``COPILOT_DB``: SQLite file for restrictions, events and trips (default in memory).
 - ``SIM_FACTOR``: simulated seconds per real second (default 20).
+- ``MAPILLARY_TOKEN``: a free Mapillary client token (``MLY|...``). Turns on the street-photo
+  sign check (app/signs.py). Without it that check is off and nothing else changes.
+  ``SIGN_CHECK=0`` turns it off even with a token.
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
@@ -91,12 +94,14 @@ async def _cortex() -> None:
 async def lifespan(_app: FastAPI):
     live.bind_loop(asyncio.get_running_loop())
     tasks = [asyncio.create_task(_sim_loop())]
+    store.signs.start()  # a background thread; returns at once (and does nothing without a token)
     if os.environ.get("VOQALIZE_CORTEX_URL") and os.environ.get("VOQALIZE_AGENT_SECRET"):
         tasks.append(asyncio.create_task(_cortex()))
     if ping_url := keepawake.target():
         tasks.append(asyncio.create_task(keepawake.run(ping_url)))
     yield
     store.flush()  # GPS history still in the buffer
+    store.signs.stop()
     for t in tasks:
         t.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -165,10 +170,12 @@ async def graph() -> dict:
 async def state(truck: str | None = None, after: int = 0, rv: str | None = None) -> dict:
     snap = store.snapshot()
     # The pins rarely change: a page that echoes back the version it holds gets them only when they differ.
-    version = hashlib.md5(json.dumps(snap["restrictions"], sort_keys=True, default=str).encode()).hexdigest()[:12]
+    pins = {"r": snap["restrictions"], "s": snap["signs"]}
+    version = hashlib.md5(json.dumps(pins, sort_keys=True, default=str).encode()).hexdigest()[:12]
     out = {
         "trucks": snap["trucks"],
         "restrictions": None if rv == version else snap["restrictions"],
+        "signs": None if rv == version else snap["signs"],
         "rv": version,
         "sim_factor": snap["sim_factor"],
         "dataset": snap["dataset"],
@@ -415,6 +422,82 @@ async def vote(rid: str, body: VoteBody) -> dict:
     return r.as_dict()
 
 
+# ─── street-photo signs (Mapillary): unverified until someone confirms ──────
+
+
+@app.get("/api/signs/status")
+def signs_status() -> dict:
+    """Is the sign check on, how much it has fetched, today's budget, the last error."""
+    return store.signs.status()
+
+
+@app.get("/api/signs")
+def signs_list() -> dict:
+    """For the fleet desk: each unverified sign on a truck's route (or one of its route choices)
+    once, with the trucks it concerns, plus how each truck's check is going and the latest
+    decisions."""
+    with store.lock:
+        trucks, found = {}, {}
+        for tid, lt in store.trucks.items():
+            routes = [lt.route] if lt.route else []
+            routes += [o for o in lt.options if o is not lt.route]
+            mine = set()
+            for i, rt in enumerate(routes):
+                for s, k in store.signs.unverified_on_route(rt, lt.km if i == 0 else 0.0):
+                    if s.id in mine:
+                        continue
+                    mine.add(s.id)
+                    item = found.setdefault(s.id, {**s.as_dict(), "on": []})
+                    item["on"].append({"truck": tid, "km": round(k, 1), "current": i == 0})
+            trucks[tid] = {
+                "count": len(mine),
+                "state": store.signs.route_state(lt.route),
+                "explained": store.signs.explained_count(lt.route),
+            }
+        items = sorted(found.values(), key=lambda x: min(o["km"] for o in x["on"]))
+        decided = sorted((s for s in store.signs.signs.values() if s.status != "unverified"), key=lambda s: -s.decided_at)[:20]
+        return {"signs": items, "trucks": trucks, "decided": [s.as_dict() for s in decided], "status": store.signs.status()}
+
+
+class SignDecision(BaseModel):
+    by: str | None = Field(default=None, max_length=16)  # a truck id, or "fleet"
+    value: float | None = None
+    reason: str = Field(default="", max_length=200)
+
+
+@app.post("/api/signs/{sid}/confirm")
+def sign_confirm(sid: str, body: SignDecision) -> dict:
+    out = store.signs.confirm(sid, body.by, body.value)
+    if not out["ok"] and out["reason"] == "unknown_sign":
+        raise HTTPException(404, "unknown sign")
+    return out
+
+
+@app.post("/api/signs/{sid}/dismiss")
+def sign_dismiss(sid: str, body: SignDecision) -> dict:
+    out = store.signs.dismiss(sid, body.by, body.reason)
+    if not out["ok"] and out["reason"] == "unknown_sign":
+        raise HTTPException(404, "unknown sign")
+    return out
+
+
+@app.post("/api/signs/{sid}/reopen")
+def sign_reopen(sid: str, body: SignDecision) -> dict:
+    return store.signs.reopen(sid, body.by)
+
+
+@app.get("/api/signs/{sid}/photo")
+def sign_photo(sid: str) -> RedirectResponse:
+    """The street photo that shows the sign (a fresh Mapillary thumbnail link)."""
+    try:
+        url = store.signs.photo_url(sid)
+    except Exception:
+        url = None
+    if not url:
+        raise HTTPException(404, "no photo available")
+    return RedirectResponse(url, status_code=302)
+
+
 # ─── trip controls ────────────────────────────────────────────────────────
 
 
@@ -624,6 +707,7 @@ async def healthz() -> dict:
         "trucks": sorted(geo.TRUCKS),
         "database": store.db.kind,
         "live": live.kind,
+        "sign_check": "on" if store.signs.enabled else "off",
     }
 
 

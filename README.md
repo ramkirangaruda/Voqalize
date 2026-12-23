@@ -67,6 +67,14 @@ English, and gives what they say back to every other truck on the road.
   that fits carries on.
 - **Asks passing drivers to keep reports honest.** Near a driver-reported hazard it asks
   "still there, or gone?", and enough "gone" votes take the pin off every map.
+- **Checks street photos for signs the maps miss.** Along every route a truck is offered,
+  it looks up the height-limit, weight-limit, axle-limit and no-trucks signs that Mapillary's
+  image recognition found in free street-level photos. Signs that OpenStreetMap and the
+  drivers' reports already explain are dropped; the rest show as **unverified** "?" pins and
+  are spoken as unverified ("a street photo shows a height limit sign in 1.2 km, it's not on
+  our map, so your route stays the same; is the sign there?"). The driver answers by voice
+  ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
+  confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -292,6 +300,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Android app | **Working test build**, tried on one phone (Android 15). Not tested in a moving truck yet. |
 | Turn-by-turn steps | **Real**, worked out from the route's road pieces (junctions, slip roads, name changes). No lane data, and OpenStreetMap junction detail in India is uneven, so an odd "U-turn" or a missed slight turn is possible. |
 | Map tiles | **Real** OpenStreetMap data drawn from OpenFreeMap's free tiles; plain OpenStreetMap tiles are the fallback if those cannot be reached. |
+| Street-photo signs (Mapillary) | **Real data** once a free Mapillary token is set; off without one. Coverage on Indian roads is patchy and photos can be years old; Mapillary's sign types do not include the number on the sign, so whoever confirms one supplies it. Shown only as **unverified** until a person confirms it. |
 | Cab noise | **Not solved.** Voqalize has no documented noise suppression; we keep replies short and put details on screen. |
 
 ## Layout
