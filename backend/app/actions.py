@@ -43,6 +43,13 @@ class ConfirmReport(Action, name="confirm_report"):
     lng: float
 
 
+class AskConfirm(Action, name="ask_confirm"):
+    """A yes/no question on screen ("Should I start the trip?"), so in a loud cab the
+    driver can tap instead of shouting. The buttons send the words yes or no."""
+
+    question: str
+
+
 class ClearCard(Action, name="clear_card"):
     pass
 
