@@ -23,6 +23,7 @@ from loguru import logger
 
 from . import db as dbmod
 from . import geo, livegps, roadnet
+from .signs import SignCheck
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
 from .places import Place
 
@@ -31,6 +32,8 @@ DEFAULT_SIM_FACTOR = 20.0
 # Assumed diesel price for the estimate, ₹ per litre. Shown on screen as an assumption.
 DIESEL_INR_PER_L = 90.0
 APPROACH_KM = 3.0
+# Unverified street-photo signs are announced closer in: near enough to look for the sign.
+SIGN_ALERT_KM = 1.5
 
 KIND_LABEL_EN = {
     "low_clearance": "low clearance",
@@ -139,6 +142,10 @@ class Store:
         # Which OSM items show near which route: {id(route): (route, box, {restriction id: bool})}
         self._vis_cache: dict[int, tuple[Route, tuple[float, float, float, float], dict[str, bool]]] = {}
         self._load_restrictions()
+        # Bumped whenever a restriction is added or voted on, so caches keyed on it stay right.
+        self.rev = 0
+        # Traffic signs from Mapillary street photos along the routes (does nothing without a token).
+        self.signs = SignCheck(self)
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
         self._alert_seq = 0
         # Called with (truck_id, alert dict) whenever an alert is raised. The web layer
@@ -287,6 +294,7 @@ class Store:
                     if text and text not in r.text:
                         r.text = (r.text + " | " + text)[-400:] if r.text else text
                     self._save_counts(r)
+                    self.rev += 1
                     self.log(reported_by, "hazard_confirm", {"restriction": r.id, "kind": kind, "confirms": r.confirms})
                     return r, False
             rid = f"D{len([r for r in self.restrictions.values() if r.source == 'driver']) + 1}-{uuid.uuid4().hex[:4]}"
@@ -297,6 +305,7 @@ class Store:
             )
             self._insert(r)
             self.restrictions[rid] = r
+            self.rev += 1
             self.log(reported_by, "hazard_report", {"restriction": rid, "kind": kind, "value": value})
             return r, True
 
@@ -312,6 +321,7 @@ class Store:
             else:
                 r.disputes += 1
             self._save_counts(r)
+            self.rev += 1
             self.log(truck_id, "hazard_confirm" if still_there else "hazard_dispute", {"restriction": rid, "kind": r.kind, "confirms": r.confirms, "disputes": r.disputes})
             return r
 
@@ -323,6 +333,8 @@ class Store:
             self.db.execute("DELETE FROM trips WHERE status != 'done' OR id LIKE 'live-%'")
             self.db.commit()
             self.restrictions = {k: v for k, v in self.restrictions.items() if v.source != "driver"}
+            self.rev += 1
+            self.signs.reset_decisions()
             for tid in self.trucks:
                 self.trucks[tid] = LiveTruck(TRUCKS[tid])
                 self._default_trip(self.trucks[tid])
@@ -639,6 +651,13 @@ class Store:
             if not r.blocks(lt.truck) and d <= APPROACH_KM and key not in lt.alerted:
                 lt.alerted.update([key, *(f"approach:{t}" for t in self._twins(items, r, d))])
                 self._alert(lt, "approach", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} in {d:.1f} km")
+        for s, d in self.signs.unverified_on_route(lt.route, lt.km):
+            if d > SIGN_ALERT_KM:
+                break
+            key = f"sign:{s.id}"
+            if key not in lt.alerted:
+                lt.alerted.add(key)
+                self._alert(lt, "sign", s.id, f"unverified {KIND_LABEL_EN.get(s.kind, s.kind)} sign in {d:.1f} km (street photo)")
 
     # ─── real GPS ─────────────────────────────────────────────────────
 
@@ -810,6 +829,9 @@ class Store:
             "toll_km": round(r.toll_km, 1),
             "zones": r.zones,
             "reports": kinds,
+            # Signs seen in street photos that nothing we know explains (never blocks the route).
+            "unverified": len(self.signs.unverified_on_route(r)),
+            "signs_state": self.signs.route_state(r),
         }
 
     def tick(self, dt: float) -> None:
@@ -1023,10 +1045,11 @@ class Store:
     def _nav(self, lt: LiveTruck) -> dict:
         """What a driver needs at a glance: the road they are on, the next change of road,
         the next few reports ahead, and an ETA."""
-        out: dict = {"road": None, "then": None, "ahead": [], "eta_min": None}
+        out: dict = {"road": None, "then": None, "ahead": [], "eta_min": None, "signs_ahead": [], "signs_state": self.signs.route_state(lt.route)}
         r = lt.route
         if r is None:
             return out
+        out["signs_ahead"] = [s.as_dict(km=d) for s, d in self.signs.unverified_on_route(r, lt.km)[:3]]
         span = r.edge_at(lt.km)
         if span:
             out["road"] = EDGES[span[0]].road
@@ -1044,6 +1067,7 @@ class Store:
                     "confirms": rest.confirms,
                     "source": rest.source,
                     "note": rest.note,
+                    "from_sign": rest.as_dict()["from_sign"],
                 }
             )
         return out
@@ -1129,6 +1153,7 @@ class Store:
             return {
                 "trucks": {tid: self.truck_view(tid, after_alert=10**9) for tid in self.trucks},
                 "restrictions": [r.as_dict() for r in shown],
+                "signs": self.signs.pins(routes),
                 "sim_factor": self.sim_factor,
                 "dataset": geo.DATASET,
                 "osm_pins": {"shown": len(osm_shown), "total": osm_total},

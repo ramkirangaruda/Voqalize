@@ -229,6 +229,8 @@ class Restriction:
             "last_confirmed": self.last_confirmed or self.created_at,
             "active": self.active,
             "window": self.window,
+            # Set when a driver or the fleet desk confirmed a sign seen in a street photo.
+            "from_sign": self.client_ref[4:] if (self.client_ref or "").startswith("mly:") else None,
         }
 
 

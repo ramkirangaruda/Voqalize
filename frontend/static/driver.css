@@ -309,3 +309,19 @@ body.real-gps label[title^="Simulated"], body.real-gps [data-drift] { display: n
 .hzpop .maplibregl-popup-tip { border-top-color: var(--card) !important; border-bottom-color: var(--card) !important; }
 .hzpop hr.hzsep { border: 0; border-top: 1px solid var(--edge); margin: 8px 0; }
 .hzpop .btn { padding: 5px 12px; font-size: 13px; }
+
+/* Unverified street-photo signs: a "?" on a dashed, muted pin, and an "Unverified" tag wherever
+   they are listed, so they never read like a confirmed restriction. */
+.hz.unverified { background: #ece9f6; border: 2px dashed #6b5ca5 !important; filter: saturate(0.6); }
+.hzq { position: absolute; top: -7px; right: -8px; width: 17px; height: 17px; border-radius: 50%; background: #6b5ca5; color: #fff; font-size: 11px; font-weight: 800; line-height: 17px; text-align: center; border: 2px solid #fff; }
+.hzlbl.unverified { background: #ece9f6; color: #3b2f6b; border: 1px dashed #6b5ca5; }
+.utag { display: inline-block; font-size: 10.5px; font-weight: 800; letter-spacing: 0.02em; text-transform: uppercase; color: #fff; background: #6b5ca5; border-radius: 5px; padding: 1px 5px; vertical-align: 1px; }
+.ahead .item.unverified { background: transparent; border: 1.5px dashed #6b5ca5; }
+.ahead .item.unverified .ic, .hazcard.unverified .ic { position: relative; filter: saturate(0.6); }
+.ahead .item .q, .hazcard .q { position: absolute; top: -4px; right: -8px; width: 15px; height: 15px; border-radius: 50%; background: #6b5ca5; color: #fff; font-size: 10px; font-weight: 800; line-height: 15px; text-align: center; }
+.ahead .item small a { color: inherit; }
+.ahead .signrow { display: flex; flex-direction: column; gap: 4px; }
+.hazcard.unverified { border-left: 6px dashed #6b5ca5; }
+.tag.unverified { background: #ece9f6; color: #3b2f6b; border: 1px dashed #6b5ca5; }
+.night .hz.unverified, .night .hzlbl.unverified, .night .tag.unverified { background: #2a2640; color: #d7cff7; }
+.night .ahead .item.unverified { border-color: #9d8fd6; }

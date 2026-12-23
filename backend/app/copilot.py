@@ -16,6 +16,7 @@ without being asked.
 from __future__ import annotations
 
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 
@@ -245,6 +246,32 @@ LANG_SWITCH = {
 }
 
 
+# Street-photo signs (app/signs.py): what each kind of sign is called, and how a driver says the
+# sign is there or not. Plain "ok" is left out of the yes words on purpose: drivers say "ok" to
+# acknowledge an alert, and that must not confirm a sign.
+SIGN_LABEL = {
+    "low_clearance": {"en": "height limit", "hi": "ऊँचाई सीमा", "ta": "உயர வரம்பு", "kn": "ಎತ್ತರ ಮಿತಿ"},
+    "weight_limit": {"en": "weight limit", "hi": "वज़न सीमा", "ta": "எடை வரம்பு", "kn": "ತೂಕ ಮಿತಿ"},
+    "axle_limit": {"en": "axle load limit", "hi": "एक्सल भार सीमा", "ta": "அச்சு எடை வரம்பு", "kn": "ಆಕ್ಸಲ್ ತೂಕ ಮಿತಿ"},
+    "no_entry": {"en": "no trucks", "hi": "ट्रक प्रवेश निषेध", "ta": "லாரிகளுக்கு அனுமதி இல்லை", "kn": "ಲಾರಿಗಳಿಗೆ ಪ್ರವೇಶವಿಲ್ಲ"},
+}
+SIGN_YES = STILL_THERE + [
+    "yes", "yeah", "yep", "sign is there", "there is a sign", "board is there", "yes there is", "it is",
+    "haan", "han", "hanji", "हाँ", "हां", "बोर्ड है", "बोर्ड लगा है", "लगा है",
+    "ஆம்", "ஆமா", "பலகை இருக்கு", "இருக்கு",
+    "ಹೌದು", "ಫಲಕ ಇದೆ", "ಬೋರ್ಡ್ ಇದೆ", "ಇದೆ",
+]
+SIGN_NO = [w for w in GONE + W["no"] if w not in ("ना", "मत", "mat")] + [
+    "no sign", "no board", "there is no", "there's no", "बोर्ड नहीं", "कोई बोर्ड नहीं", "नहीं है",
+    "பலகை இல்லை", "இல்ல", "ಫಲಕ ಇಲ್ಲ", "ಬೋರ್ಡ್ ಇಲ್ಲ",
+]
+DONT_KNOW = ["don't know", "dont know", "not sure", "can't see", "cant see", "pata nahi", "पता नहीं", "दिखा नहीं", "தெரியல", "தெரியவில்லை", "ಗೊತ್ತಿಲ್ಲ", "ಕಾಣಲಿಲ್ಲ"]
+
+
+def sign_label(kind: str, lang: str) -> str:
+    return SIGN_LABEL.get(kind, {}).get(lang) or SIGN_LABEL.get(kind, {}).get("en") or kind.replace("_", " ")
+
+
 def _t(lang: str, en: str, hi: str, ta: str, kn: str | None = None) -> str:
     return {"en": en, "hi": hi, "ta": ta, "kn": kn if kn is not None else en}.get(lang, en)
 
@@ -318,6 +345,8 @@ class CoPilot:
         self.last_warning: str | None = None
         self.misses = 0
         self.last_approach: str | None = None
+        # The unverified street-photo sign we last asked about: {"id", "kind", "ts", "await_value"}.
+        self.last_sign: dict | None = None
 
     # ─── entry points ─────────────────────────────────────────────────
 
@@ -415,6 +444,10 @@ class CoPilot:
                     return self._confirm_pending()
             if _has(text, W["yes"]):
                 return self._save_pending()
+        if self.last_sign and time.time() - self.last_sign["ts"] < self.SIGN_ANSWER_S:
+            ans = self._sign_answer(text)
+            if ans is not None:
+                return ans
         dest = self._try_destination(text)
         if dest is not None:
             return dest
@@ -672,6 +705,120 @@ class CoPilot:
             text = _t(L, "Thanks, noted that it may be gone. I'll keep it until another driver says the same.", "धन्यवाद, नोट कर लिया कि शायद हट गया है। एक और ड्राइवर कहे तो हटा दूँगा।", "நன்றி, இல்லாம போயிருக்கலாம்னு குறிச்சேன். இன்னொரு டிரைவரும் சொன்னா நீக்கிடுவேன்.", "ಧನ್ಯವಾದ, ಅದು ಇಲ್ಲದಿರಬಹುದು ಎಂದು ಗುರುತಿಸಿದ್ದೇನೆ. ಇನ್ನೊಬ್ಬ ಚಾಲಕರೂ ಹೇಳುವವರೆಗೆ ಅದನ್ನು ಇಟ್ಟುಕೊಳ್ಳುತ್ತೇನೆ.")
         return Reply(text, L, [], "vote")
 
+    # ─── unverified street-photo signs ────────────────────────────────
+
+    SIGN_ANSWER_S = 180  # how long after asking a "yes" or "no" still answers the sign question
+
+    def _sign_value_unit(self, kind: str, L: str) -> str:
+        if kind == "low_clearance":
+            return _t(L, "metres", "मीटर", "மீட்டர்", "ಮೀಟರ್")
+        return _t(L, "tonnes", "टन", "டன்", "ಟನ್")
+
+    def _sign_answer(self, text: str) -> Reply | None:
+        """The driver's answer to "is the sign there?". None if the line is about something else."""
+        L = self.lang
+        q = self.last_sign
+        assert q is not None
+        needs_value = q["kind"] in ("low_clearance", "weight_limit", "axle_limit")
+        value = parse_number(text) if needs_value else None
+        if value is not None and self.store.signs.valid_value(q["kind"], value) is None:
+            value = None  # "4 kilometre" or a misheard number: not a limit
+        if q.get("await_value"):
+            if value is not None:
+                return self._sign_confirm(value)
+            if _has(text, DONT_KNOW) or _has(text, W["no"]):
+                return self._sign_confirm(None)
+            return None
+        if value is not None and not _has(text, SIGN_NO):
+            return self._sign_confirm(value)
+        if _has(text, SIGN_NO) and not _has(text, STILL_THERE):
+            self.last_sign = None
+            out = self.store.signs.dismiss(q["id"], self.truck_id, "driver: no sign")
+            if not out["ok"]:
+                return Reply(_t(L, "Okay.", "ठीक है।", "சரி.", "ಸರಿ."), L, [], "sign_dismiss")
+            return Reply(
+                _t(L, "Thanks. I've marked that sign as not there, so nobody will be warned about it.",
+                   "धन्यवाद। वह बोर्ड नहीं है, यह दर्ज कर लिया। अब किसी को इसकी चेतावनी नहीं मिलेगी।",
+                   "நன்றி. அந்தப் பலகை இல்லை என்று குறித்தேன், இனி யாருக்கும் இதைப் பற்றி எச்சரிக்கை வராது.",
+                   "ಧನ್ಯವಾದ. ಆ ಫಲಕ ಇಲ್ಲ ಎಂದು ಗುರುತಿಸಿದ್ದೇನೆ, ಇನ್ನು ಯಾರಿಗೂ ಅದರ ಎಚ್ಚರಿಕೆ ಬರುವುದಿಲ್ಲ."),
+                L, [ClearCard()], "sign_dismiss",
+            )
+        if _has(text, SIGN_YES):
+            if needs_value:
+                q["await_value"] = True
+                q["ts"] = time.time()
+                ask = (
+                    _t(L, "Thanks. How many metres does the sign say?", "धन्यवाद। बोर्ड पर कितने मीटर लिखा है?", "நன்றி. பலகையில் எத்தனை மீட்டர் என்று இருக்கு?", "ಧನ್ಯವಾದ. ಫಲಕದ ಮೇಲೆ ಎಷ್ಟು ಮೀಟರ್ ಎಂದು ಇದೆ?")
+                    if q["kind"] == "low_clearance"
+                    else _t(L, "Thanks. How many tonnes does the sign say?", "धन्यवाद। बोर्ड पर कितने टन लिखा है?", "நன்றி. பலகையில் எத்தனை டன் என்று இருக்கு?", "ಧನ್ಯವಾದ. ಫಲಕದ ಮೇಲೆ ಎಷ್ಟು ಟನ್ ಎಂದು ಇದೆ?")
+                )
+                return Reply(ask, L, [], "sign_ask_value")
+            return self._sign_confirm(None)
+        return None
+
+    def _sign_confirm(self, value: float | None) -> Reply:
+        L = self.lang
+        q, self.last_sign = self.last_sign, None
+        assert q is not None
+        out = self.store.signs.confirm(q["id"], self.truck_id, value)
+        if not out["ok"]:
+            return Reply(_t(L, "Okay.", "ठीक है।", "சரி.", "ಸರಿ."), L, [], "sign_confirm")
+        r = self.store.restrictions.get(out["restriction"]["id"])
+        lbl = sign_label(q["kind"], L)
+        if value is not None:
+            lbl = f"{lbl} {num(value, L)} {self._sign_value_unit(q['kind'], L)}"
+        text = _t(
+            L,
+            f"Thanks, confirmed: {lbl}. It's on every driver's map now.",
+            f"धन्यवाद, पक्का कर दिया: {lbl}। अब यह सभी ड्राइवरों के नक्शे पर है।",
+            f"நன்றி, உறுதி செய்தேன்: {lbl}. இப்போது இது எல்லா டிரைவர்களின் வரைபடத்திலும் உள்ளது.",
+            f"ಧನ್ಯವಾದ, ಖಚಿತಪಡಿಸಿದೆ: {lbl}. ಈಗ ಇದು ಎಲ್ಲಾ ಚಾಲಕರ ನಕ್ಷೆಯಲ್ಲಿದೆ.",
+        )
+        if value is None and q["kind"] in ("low_clearance", "weight_limit", "axle_limit"):
+            text += _t(L, " Saved without the number; the fleet desk can add it.", " नंबर के बिना सेव किया, फ़्लीट डेस्क इसे जोड़ सकता है।", " எண் இல்லாமல் சேமித்தேன், ஃப்ளீட் டெஸ்க் அதைச் சேர்க்கலாம்.", " ಸಂಖ್ಯೆ ಇಲ್ಲದೆ ಉಳಿಸಿದೆ, ಫ್ಲೀಟ್ ಡೆಸ್ಕ್ ಅದನ್ನು ಸೇರಿಸಬಹುದು.")
+        actions: list[Action] = [ClearCard()]
+        if r is not None:
+            actions.append(AddHazardPin(id=r.id, kind=r.kind, value=r.value, lat=r.lat, lng=r.lng, note=r.note, reported_by=r.reported_by))
+            if r.blocks(TRUCKS[self.truck_id]):
+                text += _t(L, " Your truck doesn't fit, so I'll find another way.", " आपका ट्रक नहीं निकलेगा, दूसरा रास्ता ढूँढता हूँ।", " உங்கள் லாரி போக முடியாது, வேறு வழி தேடுகிறேன்.", " ನಿಮ್ಮ ಲಾರಿ ಹೋಗಲಾಗದು, ಬೇರೆ ದಾರಿ ಹುಡುಕುತ್ತೇನೆ.")
+        return Reply(text, L, actions, "sign_confirm")
+
+    def _sign_alert(self, sid: str) -> Reply:
+        """Spoken as the truck comes within SIGN_ALERT_KM of an unverified sign."""
+        L = self.lang
+        hit = next(((s, d) for s, d in self.store.signs.unverified_on_route(self.store.trucks[self.truck_id].route, self.store.trucks[self.truck_id].km) if s.id == sid), None)
+        if hit is None:
+            return Reply("", L, [], "noop")
+        s, d = hit
+        lbl = sign_label(s.kind, L)
+        dist = num(round(d, 1), L)
+        needs_value = s.kind in ("low_clearance", "weight_limit", "axle_limit")
+        text = _t(
+            L,
+            f"Unverified: a street photo shows a {lbl} sign in {dist} km. It's not on our map, so your route stays the same. Is the sign there? Say yes{', with the number on it,' if needs_value else ''} or no sign.",
+            f"अपुष्ट: सड़क की एक फ़ोटो में {dist} किलोमीटर पर {lbl} का बोर्ड दिखा है। यह हमारे नक्शे में नहीं है, इसलिए रास्ता वही है। क्या वहाँ बोर्ड है? हाँ बोलिए{' और उस पर लिखा नंबर' if needs_value else ''}, या बोलिए बोर्ड नहीं है।",
+            f"உறுதி செய்யப்படாதது: ஒரு சாலைப் புகைப்படத்தில் {dist} கிலோமீட்டரில் {lbl} பலகை தெரிகிறது. இது எங்கள் வரைபடத்தில் இல்லை, அதனால் வழி மாறவில்லை. அந்தப் பலகை இருக்கா? ஆமா{', அதில் உள்ள எண்ணுடன்,' if needs_value else ''} அல்லது பலகை இல்லை என்று சொல்லுங்கள்.",
+            f"ಖಚಿತವಾಗಿಲ್ಲ: ಒಂದು ರಸ್ತೆ ಫೋಟೋದಲ್ಲಿ {dist} ಕಿಲೋಮೀಟರ್‌ನಲ್ಲಿ {lbl} ಫಲಕ ಕಾಣುತ್ತಿದೆ. ಇದು ನಮ್ಮ ನಕ್ಷೆಯಲ್ಲಿ ಇಲ್ಲ, ಹಾಗಾಗಿ ದಾರಿ ಬದಲಾಗಿಲ್ಲ. ಆ ಫಲಕ ಇದೆಯೇ? ಹೌದು{', ಅದರ ಮೇಲಿನ ಸಂಖ್ಯೆಯೊಂದಿಗೆ,' if needs_value else ''} ಅಥವಾ ಫಲಕ ಇಲ್ಲ ಎಂದು ಹೇಳಿ.",
+        )
+        self.last_sign = {"id": s.id, "kind": s.kind, "ts": time.time(), "await_value": False}
+        return Reply(text, L, [ShowWarning(level="info", title=f"Unverified sign: {sign_label(s.kind, 'en')}", body="Seen in a Mapillary street photo, not on our map. Route unchanged.", restriction_id=s.id)], "sign_alert")
+
+    def _signs_ahead_line(self, L: str, limit_km: float = 15.0) -> str:
+        lt = self.store.trucks[self.truck_id]
+        items = [(s, d) for s, d in self.store.signs.unverified_on_route(lt.route, lt.km) if d <= limit_km]
+        if not items:
+            return ""
+        s, d = items[0]
+        lbl = sign_label(s.kind, L)
+        dist = num(round(d, 1) if d < 10 else round(d), L)
+        return _t(
+            L,
+            f" Unverified: a street photo shows a {lbl} sign in {dist} km.",
+            f" अपुष्ट: सड़क की फ़ोटो में {dist} किलोमीटर पर {lbl} का बोर्ड दिखा है।",
+            f" உறுதி செய்யப்படாதது: ஒரு சாலைப் புகைப்படத்தில் {dist} கிலோமீட்டரில் {lbl} பலகை தெரிகிறது.",
+            f" ಖಚಿತವಾಗಿಲ್ಲ: ರಸ್ತೆ ಫೋಟೋದಲ್ಲಿ {dist} ಕಿಲೋಮೀಟರ್‌ನಲ್ಲಿ {lbl} ಫಲಕ ಕಂಡಿದೆ.",
+        )
+
     def _help(self) -> Reply:
         L = self.lang
         return Reply(
@@ -747,7 +894,19 @@ class CoPilot:
                 f"सफ़र शुरू। {dest} {num(round(km), L)} किलोमीटर है, {via} से, लगभग {num(mins, L)} मिनट।",
                 f"பயணம் தொடங்கியது. {dest} {num(round(km), L)} கிலோமீட்டர், {via} வழியாக, சுமார் {num(mins, L)} நிமிடம்.", f"ಪ್ರಯಾಣ ಪ್ರಾರಂಭವಾಯಿತು. {dest} {via} ಮೂಲಕ {num(round(km), L)} ಕಿಲೋಮೀಟರ್, ಸುಮಾರು {num(mins, L)} ನಿಮಿಷ.",
             )
-        return Reply(text + self._zone_note(L, lt.route), L, actions, "start")
+        return Reply(text + self._zone_note(L, lt.route) + self._signs_on_trip(L, lt.route), L, actions, "start")
+
+    def _signs_on_trip(self, L: str, route) -> str:
+        n = len(self.store.signs.unverified_on_route(route))
+        if not n:
+            return ""
+        return _t(
+            L,
+            f" Street photos show {n} unverified sign{'s' if n > 1 else ''} on this route. I'll tell you before each.",
+            f" इस रास्ते पर सड़क की फ़ोटो में {num(n, L)} अपुष्ट बोर्ड दिखे हैं। हर एक से पहले बताऊँगा।",
+            f" இந்த வழியில் சாலைப் புகைப்படங்களில் {num(n, L)} உறுதி செய்யப்படாத பலகை தெரிகிறது. ஒவ்வொன்றுக்கும் முன் சொல்வேன்.",
+            f" ಈ ದಾರಿಯಲ್ಲಿ ರಸ್ತೆ ಫೋಟೋಗಳಲ್ಲಿ {num(n, L)} ಖಚಿತವಾಗದ ಫಲಕ ಕಂಡಿದೆ. ಪ್ರತಿಯೊಂದಕ್ಕೂ ಮೊದಲು ಹೇಳುತ್ತೇನೆ.",
+        )
 
     def _why_blocked(self, r: Restriction, L: str) -> str:
         t = TRUCKS[self.truck_id]
@@ -787,7 +946,13 @@ class CoPilot:
         lt = self.store.trucks[self.truck_id]
         if lt.status == "idle":
             items = items[:2]
+        signs_line = self._signs_ahead_line(L)
         if not items:
+            if signs_line:
+                return Reply(
+                    _t(L, "Nothing reported ahead.", "आगे कुछ रिपोर्ट नहीं है।", "முன்னால் எதுவும் தெரிவிக்கப்படவில்லை.", "ಮುಂದೆ ಏನೂ ವರದಿಯಾಗಿಲ್ಲ.") + signs_line,
+                    L, [], "ahead",
+                )
             return Reply(
                 _t(L, "Nothing reported ahead. Road looks clear.", "आगे कुछ रिपोर्ट नहीं है। रास्ता साफ़ है।", "முன்னால் எதுவும் இல்லை. வழி தெளிவாக உள்ளது.", "ಮುಂದೆ ಏನೂ ವರದಿಯಾಗಿಲ್ಲ. ರಸ್ತೆ ಸ್ಪಷ್ಟವಾಗಿದೆ."),
                 L, [], "ahead",
@@ -813,7 +978,15 @@ class CoPilot:
         if rest:
             text += _t(L, f" Then {rest[0]}.", f" फिर {rest[0]}।", f" பிறகு {rest[0]}.", f" ನಂತರ {rest[0]}.")
         r0 = items[0][0]
-        return Reply(text, L, [FocusMap(lat=r0.lat, lng=r0.lng, zoom=13)], "ahead")
+        # An unverified sign nearer than the first known item is said first, so the order matches the road.
+        if signs_line and self._first_sign_km() is not None and self._first_sign_km() < items[0][1]:
+            return Reply(signs_line.strip() + " " + text, L, [FocusMap(lat=r0.lat, lng=r0.lng, zoom=13)], "ahead")
+        return Reply(text + signs_line, L, [FocusMap(lat=r0.lat, lng=r0.lng, zoom=13)], "ahead")
+
+    def _first_sign_km(self) -> float | None:
+        lt = self.store.trucks[self.truck_id]
+        items = self.store.signs.unverified_on_route(lt.route, lt.km)
+        return items[0][1] if items else None
 
     def _how_far(self) -> Reply:
         L = self.lang
@@ -1030,6 +1203,8 @@ class CoPilot:
                     self.last_approach = r.id
                     text += _t(L, " Is it still there when you pass? Say still there, or gone.", " वहाँ से गुज़रें तो बताइए, अभी भी है या हट गया?", " அங்க போகும்போது இன்னும் இருக்கா, இல்லையான்னு சொல்லுங்க.", " ನೀವು ಅಲ್ಲಿ ಹಾದು ಹೋಗುವಾಗ ಅದು ಇನ್ನೂ ಇದೆಯೇ? ಇನ್ನೂ ಇದೆ ಅಥವಾ ಹೋಗಿದೆ ಎಂದು ಹೇಳಿ.")
                 return Reply(text, L, [ShowWarning(level="info", title=label(r.kind, "en").title(), body=r.note, restriction_id=r.id)], "approach")
+            if alert.type == "sign" and alert.restriction_id:
+                return self._sign_alert(alert.restriction_id)
             if alert.type == "arrived":
                 return Reply(
                     _t(L, f"We've reached {self._dest_name(L)}. Trip complete. Drive safe.", f"{self._dest_name(L)} पहुँच गए। सफ़र पूरा हुआ।", f"{self._dest_name(L)} வந்துவிட்டோம். பயணம் முடிந்தது.", f"{self._dest_name(L)} ತಲುಪಿದ್ದೇವೆ. ಪ್ರಯಾಣ ಮುಗಿಯಿತು. ಸುರಕ್ಷಿತವಾಗಿರಿ."),
@@ -1064,6 +1239,8 @@ class CoPilot:
                 _t(L, "Showing all trucks.", "सभी ट्रक दिखा रहे हैं।", "எல்லா லாரிகளையும் காட்டுகிறேன்.", "ಎಲ್ಲಾ ಲಾರಿಗಳನ್ನು ತೋರಿಸುತ್ತಿದ್ದೇನೆ."),
                 L, [FleetFilter(truck_ids=list(TRUCKS), metric="km", title="All trucks")], "all",
             )
+        if _has(text, ["unverified", "sign", "signs", "street photo", "बोर्ड", "साइन", "अपुष्ट", "பலகை", "ಫಲಕ", "ಬೋರ್ಡ್"]):
+            return self._signs_summary()
         if _has(text, W["warnings"]):
             return self._warnings(stats)
         if _has(text, W["reports"]):
@@ -1078,6 +1255,35 @@ class CoPilot:
             return self._summary(stats)
         small = self._smalltalk(text)
         return small or self._fallback()
+
+    def _signs_summary(self) -> Reply:
+        L = self.lang
+        if not self.store.signs.enabled:
+            return Reply(
+                _t(L, "The street-photo sign check is off. It needs a free Mapillary token on the server.",
+                   "सड़क-फ़ोटो बोर्ड जाँच बंद है। सर्वर पर मुफ़्त Mapillary टोकन चाहिए।",
+                   "சாலைப் புகைப்பட பலகை சோதனை அணைந்துள்ளது. சர்வரில் இலவச Mapillary டோக்கன் தேவை.",
+                   "ರಸ್ತೆ ಫೋಟೋ ಫಲಕ ಪರಿಶೀಲನೆ ಆಫ್ ಆಗಿದೆ. ಸರ್ವರ್‌ನಲ್ಲಿ ಉಚಿತ Mapillary ಟೋಕನ್ ಬೇಕು."),
+                L, [], "signs",
+            )
+        per: dict[str, int] = {}
+        with self.store.lock:
+            for tid, lt in self.store.trucks.items():
+                per[tid] = len(self.store.signs.unverified_on_route(lt.route, lt.km))
+        total = sum(per.values())
+        if not total:
+            return Reply(
+                _t(L, "No unverified signs on the trucks' routes right now.", "अभी ट्रकों के रास्तों पर कोई अपुष्ट बोर्ड नहीं है।", "இப்போது லாரிகளின் வழிகளில் உறுதி செய்யப்படாத பலகை எதுவும் இல்லை.", "ಈಗ ಲಾರಿಗಳ ದಾರಿಗಳಲ್ಲಿ ಖಚಿತವಾಗದ ಫಲಕ ಯಾವುದೂ ಇಲ್ಲ."),
+                L, [], "signs",
+            )
+        worst = max(per, key=per.get)
+        return Reply(
+            _t(L, f"{total} unverified sign{'s' if total > 1 else ''} from street photos on the trucks' routes, {per[worst]} on {worst}'s route. Check them in the street-photo signs panel.",
+               f"ट्रकों के रास्तों पर सड़क की फ़ोटो से {num(total, L)} अपुष्ट बोर्ड हैं, {worst} के रास्ते पर {num(per[worst], L)}। इन्हें सड़क-फ़ोटो बोर्ड वाले हिस्से में जाँचिए।",
+               f"லாரிகளின் வழிகளில் சாலைப் புகைப்படங்களிலிருந்து {num(total, L)} உறுதி செய்யப்படாத பலகைகள், {worst} வழியில் {num(per[worst], L)}. அவற்றை சாலைப் புகைப்பட பலகைகள் பகுதியில் சரிபாருங்கள்.",
+               f"ಲಾರಿಗಳ ದಾರಿಗಳಲ್ಲಿ ರಸ್ತೆ ಫೋಟೋಗಳಿಂದ {num(total, L)} ಖಚಿತವಾಗದ ಫಲಕಗಳು, {worst} ದಾರಿಯಲ್ಲಿ {num(per[worst], L)}. ಅವನ್ನು ರಸ್ತೆ ಫೋಟೋ ಫಲಕಗಳ ವಿಭಾಗದಲ್ಲಿ ಪರಿಶೀಲಿಸಿ."),
+            L, [FleetFocus(truck_id=worst)], "signs",
+        )
 
     def _summary(self, s: dict) -> Reply:
         L = self.lang

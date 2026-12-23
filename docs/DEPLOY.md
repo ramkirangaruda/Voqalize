@@ -115,6 +115,30 @@ GitHub, this repo, **Settings**, **Secrets and variables**, **Actions**, **Varia
 **Keep server awake**, **Run workflow**; the run's log should end with the `/healthz` answer. Before a demo you can also run
 that workflow by hand to wake the server.
 
+### 8. Street-photo sign check (optional, free, five minutes)
+
+The server can look at Mapillary's street-photo data along every route a truck is offered and
+warn about height, weight, axle and no-trucks signs that nothing else we know explains. These
+warnings are always marked **unverified** and never change a route until a driver or the fleet
+desk confirms them. Without a token this check is simply off.
+
+1. Open <https://www.mapillary.com/dashboard/developers> and sign up or log in (free, no card).
+2. **Register application**. Name: `Highway Saathi`. Website and Callback URL:
+   `https://highway-saathi.onrender.com`. Allowed: **Read** only.
+3. Copy the **Client Token** (it starts with `MLY|`).
+4. Render, the `highway-saathi` service, **Environment**, **Add Environment Variable**:
+   `MAPILLARY_TOKEN` = the token. **Save, rebuild and deploy**.
+5. Check: `/healthz` says `"sign_check": "on"`, and `/api/signs/status` shows tiles being
+   checked a minute after a driver page is opened.
+
+To measure what Mapillary has on the demo routes (coverage and sign types), run on your laptop
+with the road file: `cd backend && MAPILLARY_TOKEN='MLY|...' ROADS_FILE=data/roads.json.gz python ../tools/mapillary_coverage.py > coverage.md`.
+
+What it costs the free server: it asks for at most two Mapillary requests a second, at most
+3,000 map tiles and 2,000 sign details a day (Mapillary allows 50,000 tiles a day), from a
+background thread, and keeps every tile for 30 days in the database. A route of about 75 km
+needs about 50 tiles, so a normal day uses a few hundred.
+
 ## How it stays awake
 
 Render stops a free server after 15 minutes with no visits, and the voice brain's outgoing
@@ -205,3 +229,5 @@ one copy: the simulation and the text chats live in the server's memory.
 | `KEEP_AWAKE_URL` | `RENDER_EXTERNAL_URL` | the public address to ping |
 | `KEEP_AWAKE_EVERY` | `600` | seconds between pings |
 | `VOQALIZE_*` | empty | voice; see `.env.example` |
+| `MAPILLARY_TOKEN` | empty (off) | free Mapillary client token (`MLY|...`); turns on the street-photo sign check |
+| `SIGN_CHECK` | `1` | `0` turns the sign check off even with a token |

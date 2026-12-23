@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Highway Saathi · Fleet</title>
   <link rel="icon" href="/static/favicon.svg" />
-  <script src="/static/base.js?v=6"></script>
-  <link rel="stylesheet" href="/static/vendor/leaflet.css?v=6" />
-  <link rel="stylesheet" href="/static/style.css?v=6" />
-  <link rel="stylesheet" href="/static/fleet.css?v=6" />
-  <script src="/static/vendor/leaflet.js?v=6"></script>
+  <script src="/static/base.js?v=8"></script>
+  <link rel="stylesheet" href="/static/vendor/leaflet.css?v=8" />
+  <link rel="stylesheet" href="/static/style.css?v=8" />
+  <link rel="stylesheet" href="/static/fleet.css?v=8" />
+  <script src="/static/vendor/leaflet.js?v=8"></script>
 </head>
 <body class="flt">
 <div id="fleetmap"></div>
@@ -24,6 +24,7 @@
   <label class="small muted" id="regionWrap" style="display:none">Area
     <select id="region"></select>
   </label>
+  <button class="btn" id="signsBtn" title="Signs seen in street photos (Mapillary) that nothing we know explains">📷 Signs <span class="cnt" id="signsCount" hidden></span></button>
   <button class="btn" id="detailsBtn">Details</button>
   <button class="btn danger" id="reset" title="Remove driver reports and send every truck back to the start">Reset demo</button>
 </header>
@@ -74,8 +75,17 @@
     </div>
   </div>
 </section>
+<section class="card drawer" id="signsPanel">
+  <div class="rowhead"><b>Street-photo signs <span class="utag">Unverified</span></b><button class="round sm" id="closeSigns">✕</button></div>
+  <p class="muted small" id="signsWhy">Traffic signs that Mapillary's image recognition found in street photos along the trucks' routes, which nothing in OpenStreetMap or the drivers' reports explains. They never change a route until someone confirms them. Mapillary does not read the number on a sign, so type it in when you confirm.</p>
+  <div class="small" id="signsStatus"></div>
+  <div class="signlist" id="signsList"></div>
+  <h3>Decided</h3>
+  <div class="signlist decided" id="signsDecided"></div>
+  <p class="muted small" style="font-size:11px">Photos and sign positions © Mapillary contributors, CC BY-SA 4.0.</p>
+</section>
 <div class="tooltip" id="tip"></div>
-<script type="module" src="/static/fleet.js?v=6"></script>
+<script type="module" src="/static/fleet.js?v=8"></script>
 <script>
   // If a page script fails to load (for example a stale cached file), say so instead of showing a blank map.
   function sayBroken(msg) {

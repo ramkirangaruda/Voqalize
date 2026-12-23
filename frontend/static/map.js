@@ -76,6 +76,7 @@ const SHORT = {
 };
 
 export function hazardTitle(r) {
+  if (r.unverified) return `${SHORT[r.kind] || r.kind} sign?`; // a street-photo sign nobody has confirmed
   const v = r.value != null ? ` ${r.value}${r.kind === "low_clearance" ? " m" : " t"}` : r.window ? ` ${r.window}` : "";
   return `${SHORT[r.kind] || r.kind}${v}`;
 }
@@ -83,13 +84,13 @@ export function hazardTitle(r) {
 /** A pin with a short label under it, so a hazard reads at a glance: icon, name, limit.
  *  ``label: false`` keeps the label for hover only; ``count`` > 1 marks a group of nearby pins. */
 export function hazardMarker(r, blocksMe, fresh = false, { label = true, count = 1 } = {}) {
-  const cls = ["hz", blocksMe ? "block" : "info", r.source === "driver" ? "driver" : "", r.source === "osm" ? "osm" : "", fresh ? "new" : ""].join(" ");
+  const cls = ["hz", blocksMe ? "block" : "info", r.source === "driver" ? "driver" : "", r.source === "osm" ? "osm" : "", r.unverified ? "unverified" : "", fresh ? "new" : ""].join(" ");
   const conf = r.source === "driver" && r.confirms > 1 ? ` · ×${r.confirms}` : "";
   const title = `${escapeHtml(hazardTitle(r))}${conf}`;
-  const badge = count > 1 ? `<span class="hzcount">${count}</span>` : "";
+  const badge = count > 1 ? `<span class="hzcount">${count}</span>` : r.unverified ? '<span class="hzq">?</span>' : "";
   const icon = L.divIcon({
     className: "",
-    html: `<div class="hzwrap"><div class="${cls}">${HAZARD_ICON[r.kind] || "⚠️"}${badge}</div>${label ? `<div class="hzlbl ${blocksMe ? "block" : ""}">${title}</div>` : ""}</div>`,
+    html: `<div class="hzwrap"><div class="${cls}">${HAZARD_ICON[r.kind] || "⚠️"}${badge}</div>${label ? `<div class="hzlbl ${blocksMe ? "block" : ""}${r.unverified ? " unverified" : ""}">${title}</div>` : ""}</div>`,
     iconSize: [30, label ? 52 : 30],
     iconAnchor: [15, 15],
   });
@@ -99,7 +100,22 @@ export function hazardMarker(r, blocksMe, fresh = false, { label = true, count =
   return m;
 }
 
+/** The popup of an unverified street-photo sign (Mapillary): what it is, why it is unverified,
+ *  the photo, and the two answers. Used by the fleet map and (in its own copy) the driver map. */
+export function signPopup(r) {
+  const seen = r.last_seen ? new Date(r.last_seen * 1000).toLocaleDateString("en-IN", { month: "short", year: "numeric" }) : "";
+  const photo = r.photo ? `<a class="btn" href="${escapeHtml(r.photo)}" target="_blank" rel="noopener">📷 Photo</a>` : "";
+  const value = ["low_clearance", "weight_limit", "axle_limit"].includes(r.kind)
+    ? `<input data-sign-value type="number" step="0.1" min="1" max="80" placeholder="${r.kind === "low_clearance" ? "metres" : "tonnes"} on sign" style="width:110px" />`
+    : "";
+  return `<b>Unverified sign: ${escapeHtml(HAZARD_LABEL[r.kind] || r.kind)}</b>
+<div class="muted small" style="margin-top:4px">Found by image recognition in a Mapillary street photo${seen ? ` (last seen ${escapeHtml(seen)})` : ""}. Not in OpenStreetMap or driver reports, so it does not change any route.${value ? " The number on the sign is not known." : ""}</div>
+<div class="btnrow signrow" style="margin-top:8px;flex-wrap:wrap">${photo}${value}<button class="btn" data-sign="${escapeHtml(r.id)}" data-ok="1">Sign is there</button><button class="btn" data-sign="${escapeHtml(r.id)}" data-ok="0">No sign</button></div>
+<div class="muted small" style="margin-top:6px;font-size:11px">Photo © Mapillary contributors, CC BY-SA 4.0</div>`;
+}
+
 function hazardPopup(r) {
+  if (r.unverified) return signPopup(r);
   const who =
     r.source === "driver"
       ? `Reported by a driver${r.confirms > 1 ? `, confirmed by ${r.confirms}` : ""}`
@@ -153,7 +169,7 @@ export class HazardPins {
   }
 
   rank(r) {
-    return [this.blocks(r) ? 0 : 1, r.source === "driver" ? 0 : 1, r.value ?? 99];
+    return [this.blocks(r) ? 0 : r.unverified ? 2 : 1, r.source === "driver" ? 0 : 1, r.value ?? 99];
   }
 
   groups() {
@@ -260,6 +276,36 @@ document.addEventListener("click", async (e) => {
       body: JSON.stringify({ truck_id: new URLSearchParams(location.search).get("truck"), still_there: b.dataset.still === "1" }),
     });
   } catch {}
+});
+
+// "Sign is there" / "No sign" buttons on an unverified street-photo sign, wherever they are shown.
+// The driver page answers for its truck; the fleet page for the fleet desk.
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest?.("[data-sign]");
+  if (!b || b.disabled) return;
+  const ok = b.dataset.ok === "1";
+  const row = b.closest(".signrow, .btnrow, .votes, .item") || b.parentElement;
+  row?.querySelectorAll("[data-sign]").forEach((x) => (x.disabled = true));
+  const by = new URLSearchParams(location.search).get("truck") || "fleet";
+  const body = { by };
+  const input = row?.querySelector("input[data-sign-value]");
+  if (ok && input && input.value.trim()) body.value = parseFloat(input.value.replace(",", "."));
+  let res = null;
+  try {
+    const r = await fetch(`/api/signs/${encodeURIComponent(b.dataset.sign)}/${ok ? "confirm" : "dismiss"}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    res = await r.json();
+  } catch {}
+  if (res && res.ok === false && res.reason === "bad_value") {
+    row?.querySelectorAll("[data-sign]").forEach((x) => (x.disabled = false));
+    if (input) input.setCustomValidity?.(`Between ${res.range[0]} and ${res.range[1]}`), input.reportValidity?.();
+    return;
+  }
+  b.textContent = ok ? "✓ Confirmed" : "✓ Dismissed";
+  document.dispatchEvent(new CustomEvent("sign-decided", { detail: { id: b.dataset.sign, ok, res } }));
 });
 
 export function truckMarker(t, me = false) {

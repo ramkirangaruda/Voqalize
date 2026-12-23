@@ -9,13 +9,13 @@
 //
 // The server decides the route (truck-legal), the steps, the alerts and the reports; this page
 // shows them and moves the truck's arrow smoothly between the 1-second updates.
-import { Agent } from "./agent.js?v=7";
-import { AlertDelivery, openAlertStream } from "./alerts.js?v=7";
-import { blocksTruck, chime, escapeHtml, hazardTitle, HAZARD_ICON, TRUCK_COLORS } from "./map.js?v=7";
-import { bearing, hav, NavMap } from "./navmap.js?v=7";
-import { arrowSvg, fmtClock, fmtDist, fmtDuration, instruction, prompt, UI } from "./navtext.js?v=7";
-import { prefetchRoute } from "./tilecache.js?v=7";
-import { GLYPHS, TILES } from "./navstyle.js?v=7";
+import { Agent } from "./agent.js?v=8";
+import { AlertDelivery, openAlertStream } from "./alerts.js?v=8";
+import { blocksTruck, chime, escapeHtml, hazardTitle, HAZARD_ICON, TRUCK_COLORS } from "./map.js?v=8";
+import { bearing, hav, NavMap } from "./navmap.js?v=8";
+import { arrowSvg, fmtClock, fmtDist, fmtDuration, instruction, prompt, UI } from "./navtext.js?v=8";
+import { prefetchRoute } from "./tilecache.js?v=8";
+import { GLYPHS, TILES } from "./navstyle.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -223,8 +223,10 @@ function renderMe(v) {
   renderTop(v);
   renderSheet(v);
   renderGps(v.gps);
-  if (m === "preview") loadOptions();
+  if (m === "preview") loadOptions(signsState === "checking" && v.signs_state !== "checking");
+  signsState = v.signs_state;
 }
+let signsState = null;
 
 // ── top: search bar / trip card ───────────────────────────────────────────
 function destName(v) {
@@ -348,10 +350,13 @@ function renderSheet(v) {
     $("startText").textContent = L.start;
     $("stepsText").textContent = L.steps;
     const z = (v.route && v.route.zones) || [];
+    const nSigns = o ? o.unverified || 0 : (v.signs_ahead || []).length;
     $("pvMeta").innerHTML = [
       `🚚 ${escapeHtml(`${v.id} · ${v.height_m} m · ${v.gvw_t} t`)}`,
       ...z.map((x) => `🕙 ${escapeHtml(L.zone(x.km, x.name, x.window))}${x.verified ? "" : ` · ${escapeHtml(L.sample)}`}`),
-    ].join("<br>");
+      v.signs_state === "checking" ? `📷 ${escapeHtml(L.sign.checking)}` : v.signs_state === "paused" ? `📷 ${escapeHtml(L.sign.paused)}` : "",
+      nSigns && options.length < 2 ? `<span class="utag">${escapeHtml(L.sign.tag)}</span> ${escapeHtml(L.sign.count(nSigns))}` : "",
+    ].filter(Boolean).join("<br>");
   } else if (mode === "nav") {
     const eta = v.eta_min ?? 0;
     $("nvMin").textContent = v.status === "paused" ? L.paused : fmtDuration(eta, lang);
@@ -380,13 +385,36 @@ function renderSheet(v) {
 
 function hzSource(a) {
   const by = t().hzBy;
+  if (a.from_sign) return t().sign.confirmed;
   return a.source === "driver" ? (a.confirms > 1 ? by.confirmed(a.confirms) : by.driver) : a.source === "osm" ? by.osm : by.sample;
 }
 
+// ── unverified street-photo signs ─────────────────────────────────────────
+function signTitle(a) {
+  const S = t().sign;
+  return S.title(S.kinds[a.kind] || a.kind);
+}
+function signButtons(a) {
+  const S = t().sign;
+  return `<button class="mini" data-sign="${escapeHtml(a.id)}" data-ok="1">${escapeHtml(S.there)}</button><button class="mini" data-sign="${escapeHtml(a.id)}" data-ok="0">${escapeHtml(S.none)}</button>`;
+}
+function signItem(a) {
+  const S = t().sign;
+  const photo = a.photo ? ` · <a href="${escapeHtml(a.photo)}" target="_blank" rel="noopener">📷 ${escapeHtml(S.photo)}</a>` : "";
+  const ask = a.km < 4 && !decidedHere.has(a.id) ? `<span class="signrow">${signButtons(a)}</span>` : "";
+  return `<div class="item unverified"><span class="ic">${HAZARD_ICON[a.kind] || "⚠️"}<span class="q">?</span></span><span class="nm"><span class="utag">${escapeHtml(S.tag)}</span> ${escapeHtml(signTitle(a))}<small>${escapeHtml(S.from)}${photo}</small></span>${ask}<span class="km">${escapeHtml(fmtDist(a.km, lang))}</span></div>`;
+}
+const decidedHere = new Set();
+document.addEventListener("sign-decided", (e) => {
+  decidedHere.add(e.detail.id);
+  setTimeout(poll, 300);
+});
+
 function renderAhead(v) {
   const list = (v.ahead || []).slice(0, 3);
+  const signs = (v.signs_ahead || []).filter((a) => a.km <= 10 && !decidedHere.has(a.id)).slice(0, 2);
   if (!list.length) {
-    $("ahead").innerHTML = `<div class="none">${escapeHtml(t().nothingAhead)}</div>`;
+    $("ahead").innerHTML = signs.length ? signs.map(signItem).join("") : `<div class="none">${escapeHtml(t().nothingAhead)}</div>`;
     return;
   }
   $("ahead").innerHTML = list
@@ -395,13 +423,26 @@ function renderAhead(v) {
       const fit = a.blocks ? ` · ${t().cantPass}` : LIMITS.includes(a.kind) && a.value != null ? ` · ${t().truckFits}` : "";
       return `<div class="item ${a.blocks ? "block" : ""}"><span class="ic">${HAZARD_ICON[a.kind] || "⚠️"}</span><span class="nm">${escapeHtml(hazardTitle(a))}<small>${escapeHtml(hzSource(a) + fit)}</small></span>${vote}<span class="km">${escapeHtml(fmtDist(a.km, lang))}</span></div>`;
     })
-    .join("");
+    .join("") + signs.map(signItem).join("");
 }
 
 const votedHere = new Set();
 function renderHazCard(v) {
   const a = (v.ahead || []).find((x) => x.km <= 2.0);
   const card = $("hazcard");
+  const sg = (v.signs_ahead || []).find((x) => x.km <= 1.5 && !decidedHere.has(x.id));
+  if (!a && sg && v.status !== "held") {
+    // Nothing known close by, but a street photo shows a sign: ask the driver to look for it.
+    const S = t().sign;
+    const html = `<span class="ic">${HAZARD_ICON[sg.kind] || "⚠️"}<span class="q">?</span></span><div class="t"><b><span class="utag">${escapeHtml(S.tag)}</span> ${escapeHtml(signTitle(sg))} · ${escapeHtml(fmtDist(sg.km, lang))}</b><small>${escapeHtml(S.from)}</small></div><div class="votes">${signButtons(sg)}</div>`;
+    if (card.dataset.html !== html) {
+      card.dataset.html = html;
+      card.innerHTML = html;
+    }
+    card.className = "hazcard unverified";
+    card.hidden = false;
+    return;
+  }
   if (!a || v.status === "held") {
     card.hidden = true;
     return;
@@ -478,6 +519,7 @@ function renderOptions() {
         `<span class="tag good">✓ ${escapeHtml(L.fits)}</span>`,
         o.toll_km > 0 ? `<span class="tag">${escapeHtml(L.toll(o.toll_km))}</span>` : "",
         reports ? `<span class="tag warn">${escapeHtml(L.reportsOn(reports))}</span>` : "",
+        o.unverified ? `<span class="tag unverified">? ${escapeHtml(L.sign.count(o.unverified))}</span>` : "",
       ].join("");
       const more = o.minutes - options[0].minutes; // from the rounded times shown, so "1 hr 21 min" never says "1 min slower"
       const extra = more > 0 ? L.slower(more) : i ? L.same : "";
@@ -979,7 +1021,9 @@ async function poll() {
   renderMe(s.me);
   nav.setTrucks(s.trucks, truckId, TRUCK_COLORS);
   if (s.restrictions) {
-    nav.hazards.set(s.restrictions, (r) => blocksTruck(r, me));
+    // Unverified street-photo signs share the map with the known restrictions, drawn as "?" pins.
+    const signs = (s.signs || []).map((x) => ({ ...x, unverified: true }));
+    nav.hazards.set([...s.restrictions, ...signs], (r) => !r.unverified && blocksTruck(r, me));
     pinsVersion = s.rv;
   }
   const alerts = s.me.alerts || [];

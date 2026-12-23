@@ -5,9 +5,9 @@
 // tap to choose) with their times in callouts, the destination pin, the truck's own arrow,
 // other trucks, and hazard pins grouped so a busy corridor stays readable.
 /* global maplibregl */
-import { escapeHtml, HAZARD_ICON, HAZARD_LABEL, hazardTitle } from "./map.js?v=7";
-import { buildStyle, rasterStyle } from "./navstyle.js?v=7";
-import { installTileCache, stats as tileStats } from "./tilecache.js?v=7";
+import { escapeHtml, HAZARD_ICON, HAZARD_LABEL, hazardTitle, signPopup } from "./map.js?v=8";
+import { buildStyle, rasterStyle } from "./navstyle.js?v=8";
+import { installTileCache, stats as tileStats } from "./tilecache.js?v=8";
 
 const ROUTE = { day: ["#1557c0", "#2a7bf0"], night: ["#0d3f8f", "#4b95ff"] };
 const ALT = { day: ["#8f98a3", "#bcc4cd"], night: ["#3c4659", "#66728a"] };
@@ -268,7 +268,7 @@ class HazardLayer {
   }
 
   rank(r) {
-    return [this.blocks(r) ? 0 : 1, r.source === "driver" ? 0 : 1, r.value ?? 99];
+    return [this.blocks(r) ? 0 : r.unverified ? 2 : 1, r.source === "driver" ? 0 : 1, r.value ?? 99];
   }
 
   draw() {
@@ -313,11 +313,12 @@ class HazardLayer {
   _marker(g, blocks, label, fresh) {
     const r = g.lead;
     const n = g.members.length;
-    const cls = ["hz", blocks ? "block" : "info", r.source === "driver" ? "driver" : "", r.source === "osm" ? "osm" : "", fresh ? "new" : ""].join(" ");
+    const cls = ["hz", blocks ? "block" : "info", r.source === "driver" ? "driver" : "", r.source === "osm" ? "osm" : "", r.unverified ? "unverified" : "", fresh ? "new" : ""].join(" ");
     const conf = r.source === "driver" && r.confirms > 1 ? ` · ×${r.confirms}` : "";
     const el = document.createElement("div");
     el.className = "hzwrap";
-    el.innerHTML = `<div class="${cls}">${HAZARD_ICON[r.kind] || "⚠️"}${n > 1 ? `<span class="hzcount">${n}</span>` : ""}</div>${label ? `<div class="hzlbl ${blocks ? "block" : ""}">${escapeHtml(hazardTitle(r))}${conf}</div>` : ""}`;
+    const badge = n > 1 ? `<span class="hzcount">${n}</span>` : r.unverified ? '<span class="hzq">?</span>' : "";
+    el.innerHTML = `<div class="${cls}">${HAZARD_ICON[r.kind] || "⚠️"}${badge}</div>${label ? `<div class="hzlbl ${blocks ? "block" : ""}${r.unverified ? " unverified" : ""}">${escapeHtml(hazardTitle(r))}${conf}</div>` : ""}`;
     const mk = new maplibregl.Marker({ element: el, anchor: "top", offset: [0, -15] }).setLngLat([r.lng, r.lat]);
     el.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -335,6 +336,7 @@ class HazardLayer {
 }
 
 function popupHtml(r) {
+  if (r.unverified) return signPopup(r);
   const who =
     r.source === "driver"
       ? `Reported by a driver${r.confirms > 1 ? `, confirmed by ${r.confirms}` : ""}`
