@@ -75,6 +75,11 @@ English, and gives what they say back to every other truck on the road.
   our map, so your route stays the same; is the sign there?"). The driver answers by voice
   ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
   confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
+- **Checks who is driving, at random times.** With the driver's consent, the driver app
+  asks for two quick selfies at random moments, only when the truck is stopped, and compares
+  the face with the driver's enrolment photo using free open models on our own server. A
+  different face, an unsure score, a photo of a photo (no head turn) or no answer goes to the
+  fleet desk with the photos, and the owner decides. Details: [docs/driver-identity.md](docs/driver-identity.md).
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -306,6 +311,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Turn-by-turn steps | **Real**, worked out from the route's road pieces (junctions, slip roads, name changes). No lane data, and OpenStreetMap junction detail in India is uneven, so an odd "U-turn" or a missed slight turn is possible. |
 | Map tiles | **Real** OpenStreetMap data drawn from OpenFreeMap's free tiles; plain OpenStreetMap tiles are the fallback if those cannot be reached. |
 | Street-photo signs (Mapillary) | **Real data** once a free Mapillary token is set; off without one. Coverage on Indian roads is patchy and photos can be years old; Mapillary's sign types do not include the number on the sign, so whoever confirms one supplies it. Shown only as **unverified** until a person confirms it. |
+| Driver photo checks | **Real** face matching (OpenCV YuNet + SFace, free models, 99.3% on the LFW benchmark), on our server. **Not yet measured in a cab** or on more than sample photos; the head-turn check stops a held-up photo, not a replayed video. The owner reviews every doubtful check. |
 | Cab noise | **Mitigated, not measured.** The Android app opens the mic in phone-call mode (the phone's echo canceller and noise suppressor), prefers a Bluetooth or wired headset, and drops noise and echo lines; misheard words are handled as above. How well this works over a real engine needs the field test in docs/noisy-cab.md. |
 
 ## Layout
@@ -327,6 +333,9 @@ backend/
   app/places.py     destination search: built-in list + Nominatim
   app/retrieval.py  search over the shared driver hazard reports
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
+  app/identity.py   driver photo checks: consent, enrolment, random checks, owner review
+  app/identity_api.py  their HTTP API (/api/identity/...)
+  app/faces.py      face detection and matching (OpenCV YuNet + SFace), helper process
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
   app/store.py      shared state, simulation, trips, fleet stats
   app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
@@ -336,11 +345,13 @@ backend/
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
 backend/data/       roads.json.gz (downloaded or built), local_rules.json (city truck hours)
 tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, load_roads_db),
-                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py
+                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py,
+                    get_face_models.py
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
-                    fleet, alerts, agent (voice), base (which server); vendored MapLibre,
+                    fleet, alerts, agent (voice), base (which server), idcheck / idfleet
+                    (driver photo checks); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
 android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by

@@ -132,6 +132,11 @@ function describe(e) {
       return `said a street-photo ${escapeHtml(SIGN_KIND[d.kind] || d.kind)} sign is not there`;
     case "sign_value":
       return `added the number on a confirmed sign: ${escapeHtml(String(d.value))}`;
+    case "id_check":
+    case "id_review":
+    case "id_consent":
+    case "id_enrol":
+      return `🪪 ${escapeHtml(d.text || e.kind)}`;
     default:
       return escapeHtml(e.kind);
   }

@@ -21,6 +21,8 @@ COPY tools tools
 # the server falls back to the demo roads if the download fails). --build-arg ROADS_URL=off to skip.
 ARG ROADS_URL=
 RUN ROADS_URL="$ROADS_URL" python tools/get_roads.py
+# Face models for the driver photo checks (never fails the build).
+RUN python tools/get_face_models.py
 
 RUN useradd --create-home --uid 10001 saathi && chown -R saathi /app/backend/data
 USER saathi

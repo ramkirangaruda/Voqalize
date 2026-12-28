@@ -12,3 +12,4 @@ android-app/node_modules/
 android-app/www/
 dump.rdb
 backend/data/roads.json.gz
+backend/data/models/

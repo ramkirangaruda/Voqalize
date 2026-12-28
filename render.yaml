@@ -9,7 +9,7 @@ services:
     runtime: python
     plan: free
     region: singapore          # closest Render region to India
-    buildCommand: pip install -r backend/requirements.txt && python tools/get_roads.py
+    buildCommand: pip install -r backend/requirements.txt && python tools/get_roads.py && python tools/get_face_models.py
     startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips '*'
     healthCheckPath: /healthz
     autoDeployTrigger: commit
@@ -48,6 +48,12 @@ services:
       - key: MAPILLARY_TOKEN
         sync: false
       - key: VOQALIZE_SECRET_KEY
+        sync: false
+      # Driver photo checks (docs/driver-identity.md). Render makes up a random key that encrypts
+      # the photos at rest. FLEET_KEY: a password of your choice for the fleet desk's photo pages.
+      - key: FACE_PHOTO_KEY
+        generateValue: true
+      - key: FLEET_KEY
         sync: false
       - key: VOQALIZE_CORTEX_URL
         sync: false
