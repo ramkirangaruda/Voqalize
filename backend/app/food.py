@@ -72,7 +72,8 @@ _TEA = re.compile(r"\b(chai|tea|chaiwala|chai wala|chaayos)\b|चाय|ಟೀ|�
 _COSTLY = re.compile(
     r"\b(mcdonald'?s?|kfc|domino'?s?|pizza hut|starbucks|burger king|subway|barbeque nation|"
     r"cafe coffee day|ccd|costa coffee|taco bell|dunkin|baskin|haldiram'?s?|bikanervala|sagar ratna|"
-    r"wow!? momo|faasos|behrouz|tim hortons|chili'?s|hard rock|social|theobroma|the beer cafe)\b",
+    r"wow!? momo|faasos|behrouz|tim hortons|chili'?s|hard rock|social|theobroma|the beer cafe|chaayos|chai point|third wave|blue tokai|wow china|"
+    r"mad over donuts|krispy kreme|nando'?s|pizza express)\b",
     re.I,
 )
 _PURE_VEG = re.compile(
@@ -473,6 +474,8 @@ class FoodGuide:
         self.meta = data.get("meta", {})
         for row in data.get("places", []):
             pid, name, lat, lng, kind, diet, price, parking, hours, brand, cuisine, names = (list(row) + [{}] * 12)[:12]
+            if price != "costly" and _COSTLY.search(f"{name} {brand or ''}"):
+                price = "costly"  # the chain list grew after the file was built
             self._index(Place(f"osm:{pid}", name, lat, lng, kind, diet or "", price or "mid", parking or "", hours or "", brand or "",
                               cuisine or "", names or {}))
         self.file_state = "loaded"

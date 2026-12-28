@@ -383,5 +383,6 @@ body.real-gps label[title^="Simulated"], body.real-gps [data-drift] { display: n
 .rateform .rprice, .faddrow input { width: 110px; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 9px; font-size: 15px; background: var(--card-2); color: var(--ink); }
 .faddrow { display: flex; gap: 8px; margin-top: 6px; }
 .faddrow input { flex: 1; width: auto; }
+.faddrow[hidden] { display: none; }
 .fadd { margin-top: 8px; }
 .fnote { font-size: 11px; margin: 8px 0 0; }
