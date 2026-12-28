@@ -9,8 +9,8 @@
 // Every alert is timed and reported to /api/alert-metrics, so "how long does a warning
 // take?" has a measured answer (see /api/alert-stats).
 
-const STALE_MS = { blocked: 45_000, held: 45_000, approach: 90_000, arrived: 120_000 };
-const PRIORITY = { blocked: 0, held: 0, approach: 1, arrived: 2 };
+const STALE_MS = { blocked: 45_000, held: 45_000, approach: 90_000, arrived: 120_000, advice: 90_000 };
+const PRIORITY = { blocked: 0, held: 0, approach: 1, advice: 1, arrived: 2 };
 const QUIET_MS = 1200; // let the agent finish its sentence first (danger does not wait)
 const MAX_WAIT_MS = 4000;
 const GAP_MS = 1200;
@@ -39,7 +39,7 @@ export class AlertDelivery {
     if (alert.type === "blocked" || alert.type === "held") {
       this.chime("danger");
       this.banner("danger", "Restriction ahead", alert.text);
-    } else if (alert.type === "approach") {
+    } else if (alert.type === "approach" || alert.type === "advice") {
       this.chime("info");
     }
     this.queue.push(item);

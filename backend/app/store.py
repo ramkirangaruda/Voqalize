@@ -25,6 +25,7 @@ from . import db as dbmod
 from . import geo, livegps, roadnet
 from .chalans import ChalanLog
 from .signs import SignCheck
+from .watch import Watch
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
 from .places import Place
 
@@ -163,6 +164,8 @@ class Store:
         # Traffic chalans: who was driving and why (app/chalans.py).
         self.chalans = ChalanLog(self)
         self.chalans.seed_samples()
+        # Stops, advice followed or ignored, and the owner's alerts (app/watch.py).
+        self.watch = Watch(self)
 
     # ─── schema and seed ──────────────────────────────────────────────
 
@@ -343,6 +346,7 @@ class Store:
                 self.trucks[tid] = LiveTruck(TRUCKS[tid])
                 self._default_trip(self.trucks[tid])
                 self.trucks[tid].route = self.plan(tid)
+            self.watch.reset()
 
     # ─── routing ──────────────────────────────────────────────────────
 
@@ -522,6 +526,7 @@ class Store:
                 }
                 if lt.status == "held":
                     lt.status = "driving"
+                self.watch.route_changed(lt)
                 # Clear "blocked" and "approach" alerts so a new route can announce its own.
                 lt.alerted = {a for a in lt.alerted if not a.startswith(("blocked:", "approach:"))}
             lt.last_reroute = summary
@@ -557,6 +562,7 @@ class Store:
                 )
                 self.db.commit()
                 self.log(truck_id, "trip_start", {"roads": lt.route.main_roads() if lt.route else []})
+                self.watch.trip_started(lt)
             if lt.status != "held":
                 lt.status = "driving"
             self._persist(lt, force=True)
@@ -589,6 +595,7 @@ class Store:
         any gps trips that were running when the server last stopped."""
         self.live = live
         self.alert_hook = live.publish_alert
+        self.watch.owner.live = live
         self._restore_trips()
 
     def _persist(self, lt: LiveTruck, force: bool = False) -> None:
@@ -643,6 +650,7 @@ class Store:
             # One warning for one bridge, however many times the map records it.
             lt.alerted.update([key, *(f"blocked:{t}" for t in twins)])
             self._alert(lt, "blocked", r.id, f"{KIND_LABEL_EN.get(r.kind, r.kind)} ahead blocks this truck")
+            self.watch.restriction_ahead(lt, r)
             lt.warnings += 1
             self.log(lt.truck.id, "restriction_alert", {"restriction": r.id, "km_ahead": round(d, 1)})
 
@@ -689,7 +697,10 @@ class Store:
             if lt.status == "idle":
                 self._follow_position(lt, fix)
             if active:
+                speed = fix.speed if fix.speed is not None else lt.gps.speed_ms
+                self.watch.observe(lt, fix.lat, fix.lng, fix.ts, fix.ts, speed, fix.acc)
                 if d.reroute_from is not None:
+                    self.watch.left_route(lt, fix.lat, fix.lng)
                     summary = self.reroute(truck_id, reason="off_route", origin_override=(d.reroute_from, d.heading))
                     out["rerouted"] = bool(summary.get("ok"))
                     out["reroute"] = summary
@@ -855,6 +866,8 @@ class Store:
     def tick(self, dt: float) -> None:
         with self.lock:
             for lt in self.trucks.values():
+                if lt.source != "gps" and lt.status in ("driving", "paused", "held") and lt.route is not None:
+                    self.watch.observe_sim(lt, dt * self.sim_factor)
                 if lt.source == "gps" or lt.status != "driving" or lt.route is None:
                     continue
                 speed = self._speed_at(lt)
@@ -897,6 +910,7 @@ class Store:
                 )
                 self.db.commit()
             self.log(truck_id, "trip_end", {"km": round(lt.trip_km, 1), "stopped": True})
+            self.watch.trip_ended(lt)
             lt.status = "idle"
             lt.trip_id = None
             if self.live is not None:
@@ -926,6 +940,7 @@ class Store:
             )
             self.db.commit()
         self.log(lt.truck.id, "trip_end", {"km": round(lt.trip_km, 1)})
+        self.watch.trip_ended(lt)
 
     # ─── events and fleet stats ───────────────────────────────────────
 

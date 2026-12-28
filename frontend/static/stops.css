@@ -1,0 +1,35 @@
+/* Fleet desk: "Stops & advice" panel and live owner alerts (stops.js). */
+#stopsPanel { max-height: 62vh; }
+#stopsPanel .btn { background: #eef1f5; color: #111; border: 1px solid #d5dae2; }
+#stopsPanel .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+#stopsPanel h3 { margin: 6px 0 8px; font-size: 14px; }
+#stopsPanel a { color: #1a73e8; }
+.ocols { display: grid; grid-template-columns: 1fr 1.3fr 1fr; gap: 16px; }
+@media (max-width: 900px) { .ocols { grid-template-columns: 1fr; } }
+.orow { border: 1px solid #e3e7ee; border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; }
+.orow.high { border-color: #e8a1a1; background: #fff6f6; }
+.orow.medium { border-color: #f0d08a; background: #fffbf0; }
+.ohead { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.otag { display: inline-block; font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 6px; background: #eef1f5; color: #333; margin-left: 2px; }
+.otag.alc { background: #ffe1e1; color: #8a1c1c; }
+.otag.warn { background: #fff1d6; color: #7a4b00; }
+.otag.ok { background: #e3f6e6; color: #14692a; }
+.otag.live { background: #e8f1ff; color: #12315c; }
+.ostat { font-size: 11px; font-weight: 800; text-transform: uppercase; color: #5b6270; }
+.ostat.followed { color: #14692a; }
+.ostat.ignored { color: #b3261e; }
+.orev { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+.orev input { background: #fff; color: #111; border: 1px solid #d5dae2; border-radius: 8px; padding: 2px 6px; font-size: 12px; width: 150px; }
+.osum { width: auto; border-collapse: collapse; font-size: 12px; margin-bottom: 6px; }
+.osum th, .osum td { padding: 2px 8px; text-align: left; border-bottom: 1px solid #eef1f5; }
+.orules { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 4px 22px; margin-bottom: 8px; }
+.orules fieldset { border: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 5px; }
+.orules legend { font-weight: 800; font-size: 13px; padding: 0; margin: 4px 0 2px; }
+.orule { font-size: 13px; }
+.orule input[type=checkbox] { accent-color: #1a73e8; }
+.orule input[type=number] { background: #fff; color: #111; width: 72px; border: 1px solid #d5dae2; border-radius: 8px; padding: 2px 6px; }
+#ownerToasts { position: fixed; z-index: 600; right: 12px; top: 70px; width: 360px; max-width: calc(100% - 24px); display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+.otoast { pointer-events: auto; cursor: pointer; background: #fff; color: #111; border-left: 5px solid #8a94a6; border-radius: 12px; padding: 10px 12px; box-shadow: 0 4px 18px rgba(0,0,0,.35); font-size: 13px; }
+.otoast.high { border-left-color: #b3261e; }
+.otoast.medium { border-left-color: #e3a008; }
+.otoast b { display: block; margin-bottom: 2px; }
