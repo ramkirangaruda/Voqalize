@@ -23,6 +23,7 @@ from loguru import logger
 
 from . import db as dbmod
 from . import geo, livegps, roadnet
+from .chalans import ChalanLog
 from .signs import SignCheck
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
 from .places import Place
@@ -159,6 +160,9 @@ class Store:
             self._default_trip(lt)
             lt.route = self.plan(lt.truck.id)
         self._seed_history()
+        # Traffic chalans: who was driving and why (app/chalans.py).
+        self.chalans = ChalanLog(self)
+        self.chalans.seed_samples()
 
     # ─── schema and seed ──────────────────────────────────────────────
 
@@ -718,6 +722,20 @@ class Store:
         if time.time() - self._last_flush >= self.FLUSH_EVERY_S or len(self._crumbs) >= 200:
             self.flush()
 
+    def _sim_breadcrumb(self, lt: LiveTruck, speed_kmh: float) -> None:
+        """Simulated trucks leave the same history as phones (status "sim"), so a chalan for a demo
+        trip can still say where the truck was. The speed is the road's planning speed."""
+        if not lt.trip_id or lt.route is None:
+            return
+        now = time.time()
+        if now - self._crumb_ts.get(lt.truck.id, 0.0) < self.CRUMB_EVERY_S:
+            return
+        self._crumb_ts[lt.truck.id] = now
+        lat, lng = lt.route.position_at(lt.km)
+        self._crumbs.append((lt.truck.id, lt.trip_id, now, lat, lng, None, speed_kmh / 3.6, None, round(lt.km, 3), "sim"))
+        if now - self._last_flush >= self.FLUSH_EVERY_S or len(self._crumbs) >= 200:
+            self.flush()
+
     def flush(self) -> None:
         """Write the buffered GPS history. Safe to call at any time (and on shutdown)."""
         with self.lock:
@@ -852,6 +870,7 @@ class Store:
                             self._alert(lt, "held", r.id, "stopped before a restriction this truck cannot pass")
                 self._alert_approach(lt)
                 lt.km = min(lt.route.km, lt.km + step)
+                self._sim_breadcrumb(lt, speed if step > 0 else 0.0)
                 if lt.km >= lt.route.km - 1e-6:
                     self._finish(lt)
 

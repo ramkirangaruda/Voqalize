@@ -75,6 +75,15 @@ English, and gives what they say back to every other truck on the road.
   our map, so your route stays the same; is the sign there?"). The driver answers by voice
   ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
   confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
+- **Tells the owner who was driving and why for every chalan.** The owner pastes the
+  e-challan SMS (or types the chalan and adds a photo) on the fleet desk's **Chalans** panel.
+  It names the driver (from the shifts recorded when another driver takes a truck, else the
+  assigned driver), the trip, where the truck was and how fast by GPS against the national
+  goods-vehicle limit for that road, Saathi's warnings in the 30 minutes before (and whether
+  they were about that spot), and the restrictions and city truck hours in force. It says
+  whether the trip data backs the offence on the chalan, suggests who usually pays, and flags
+  doubts: GPS far from the chalan place, a plate that is not in the fleet, or a payment link
+  that is not a government site (a known scam).
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -299,6 +308,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Truck movement on the demo | **Simulated** (sped up). The Android app and `tools/replay_gps.py` feed real or recorded GPS instead. |
 | Lane drift | **Simulated** signal. There is no camera or lane detection. |
 | Fleet history (last week's trips, km, warnings) | **Simulated**. Diesel is an estimate from assumed mileage per truck and ₹90 a litre. |
+| Chalans | **Real analysis** of whatever trip, GPS and warning data was recorded at that time; entered by the owner (paste the SMS or type it), since the e-challan portal has no free API for fleets. Speeding is checked against the national goods-vehicle limits (MoRTH 2018: 80 km/h on expressways and four-lane divided roads, 60 elsewhere), not local signboards; load is not recorded, so overloading cannot be checked. The SMS reader was written from typical message wording, **not yet tried on many real messages**. The two preloaded chalans are **samples**. |
 | Truck dimensions, drivers and the T4 axle load | **Made up** for the demo. |
 | Place coordinates | **Approximate**: town or area centres, good enough to pick a road, not a loading dock. |
 | Hindi, Tamil and Kannada wording | Written by non-native speakers, **not yet reviewed**. The review sheet is in `docs/wording-review/`. |
@@ -327,6 +337,8 @@ backend/
   app/places.py     destination search: built-in list + Nominatim
   app/retrieval.py  search over the shared driver hazard reports
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
+  app/chalans.py    chalan log: who was driving (driver shifts), likely reason, SMS reader
+  app/chalan_api.py the chalan and driver-shift endpoints
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
   app/store.py      shared state, simulation, trips, fleet stats
   app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
@@ -340,7 +352,8 @@ tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, l
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
-                    fleet, alerts, agent (voice), base (which server); vendored MapLibre,
+                    fleet, chalans (the chalan panel), alerts, agent (voice), base (which
+                    server); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
 android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by
