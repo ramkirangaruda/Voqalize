@@ -92,6 +92,15 @@ English, and gives what they say back to every other truck on the road.
   advice it gives (take a break after 4.5 h, slow down, keep off a restricted road) and
   reports what the driver did. Rules are the owner's to set; traffic jams, depots and
   suggested rest stops do not raise alerts. See `docs/stops-and-advice.md`.
+- **Keeps diesel honest.** Before and after each trip the driver photographs (or films a few
+  seconds of) the fuel gauge; a free vision model suggests the level and the driver confirms it.
+  Refuels are logged with the pump bill, read from its photo. Before Start the route card shows
+  the trip's diesel and cost ("About 16 L (14–18) · ₹1,452 · climbs 49 m"), from the route's
+  roads, climb (free elevation data), load and the truck's mileage, learned from full tanks.
+  After the trip the owner is told when fuel does not add up: more used than the trip should take,
+  a tank that dropped while parked, a bill for more than the tank could hold or at a high rate,
+  the same photo or bill sent twice, odometer km no trip explains. Each alert shows the photos and
+  how sure we are. Details and accuracy limits: [docs/fuel.md](docs/fuel.md).
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -318,6 +327,9 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Lane drift | **Simulated** signal. There is no camera or lane detection. |
 | Fleet history (last week's trips, km, warnings) | **Simulated**. Diesel is an estimate from assumed mileage per truck and ₹90 a litre. |
 | Chalans | **Real analysis** of whatever trip, GPS and warning data was recorded at that time; entered by the owner (paste the SMS or type it), since the e-challan portal has no free API for fleets. Speeding is checked against the national goods-vehicle limits (MoRTH 2018: 80 km/h on expressways and four-lane divided roads, 60 elsewhere), not local signboards; load is not recorded, so overloading cannot be checked. The SMS reader was written from typical message wording, **not yet tried on many real messages**. The two preloaded chalans are **samples**. |
+| Fuel gauge and pump-bill reading from photos | **Real** with a free Gemini or Groq key, **not yet measured** on real truck dashboards (`tools/fuel_gauge_eval.py`). The driver always confirms the level. Without a key the level is set by hand and the photo is kept. |
+| Fuel checks (trip, full-to-full, parked drop, bills) | **Real** rules. A gauge photo is only good to about ±14 % of the tank between two readings, so gauge checks catch big losses; full tank to full tank is good to a few litres. The three fuel cases preloaded on the fleet page are **samples** (drawn gauges). |
+| Trip fuel and cost estimate | **Model with assumed numbers** (rated km/l, 70 % when empty, climb physics, idling, tolls per km), about ±12 % until a truck has three full-tank fills. Climb from free SRTM elevation tiles. Diesel price is set by the owner (no free live price feed). |
 | Truck dimensions, drivers and the T4 axle load | **Made up** for the demo. |
 | Place coordinates | **Approximate**: town or area centres, good enough to pick a road, not a loading dock. |
 | Hindi, Tamil and Kannada wording | Written by non-native speakers, **not yet reviewed**. The review sheet is in `docs/wording-review/`. |
@@ -348,6 +360,10 @@ backend/
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
   app/chalans.py    chalan log: who was driving (driver shifts), likely reason, SMS reader
   app/chalan_api.py the chalan and driver-shift endpoints
+  app/fuel.py       fuel: trip estimate, gauge and refuel log, the checks, owner alerts
+  app/fuelread.py   fuel photos: shrink, same-photo hash, camera time, free vision reading
+  app/elevation.py  climb along a route from free elevation tiles
+  app/fuel_api.py   /api/fuel/... (driver photos and refuels, fleet panel, settings)
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
   app/store.py      shared state, simulation, trips, fleet stats
   app/watch.py      stops during trips, advice followed or ignored, owner alerts
@@ -362,12 +378,14 @@ backend/
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
 backend/data/       roads.json.gz (downloaded or built), local_rules.json (city truck hours)
 tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, load_roads_db),
-                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py
+                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py,
+                    fuel_gauge_eval.py
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
-                    fleet, chalans (the chalan panel), stops (owner alerts panel), alerts,
-                    agent (voice), base (which server); vendored MapLibre,
+                    fleet, chalans (the chalan panel), stops (owner alerts panel),
+                    fuel-driver / fuel-fleet (fuel panels), alerts, agent (voice), base
+                    (which server); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
 android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by

@@ -24,6 +24,7 @@ from loguru import logger
 from . import db as dbmod
 from . import geo, livegps, roadnet
 from .chalans import ChalanLog
+from .fuel import FuelBook
 from .signs import SignCheck
 from .watch import Watch
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
@@ -166,6 +167,8 @@ class Store:
         self.chalans.seed_samples()
         # Stops, advice followed or ignored, and the owner's alerts (app/watch.py).
         self.watch = Watch(self)
+        # Fuel photos, refuels, trip fuel estimates and the checks on them (app/fuel.py).
+        self.fuel = FuelBook(self)
 
     # ─── schema and seed ──────────────────────────────────────────────
 
@@ -342,6 +345,7 @@ class Store:
             self.restrictions = {k: v for k, v in self.restrictions.items() if v.source != "driver"}
             self.rev += 1
             self.signs.reset_decisions()
+            self.fuel.reset()
             for tid in self.trucks:
                 self.trucks[tid] = LiveTruck(TRUCKS[tid])
                 self._default_trip(self.trucks[tid])
@@ -563,6 +567,7 @@ class Store:
                 self.db.commit()
                 self.log(truck_id, "trip_start", {"roads": lt.route.main_roads() if lt.route else []})
                 self.watch.trip_started(lt)
+                self.fuel.trip_started(lt)
             if lt.status != "held":
                 lt.status = "driving"
             self._persist(lt, force=True)
@@ -762,6 +767,7 @@ class Store:
         """Forget raw GPS points older than ``keep_days`` (trip summaries stay)."""
         self.db.execute("DELETE FROM gps_points WHERE ts < ?", (time.time() - keep_days * 86400,))
         self.db.commit()
+        self.fuel.prune()
 
     def _follow_position(self, lt: LiveTruck, fix: livegps.Fix) -> None:
         """Before a trip starts the route should begin where the truck actually is."""
@@ -911,6 +917,7 @@ class Store:
                 self.db.commit()
             self.log(truck_id, "trip_end", {"km": round(lt.trip_km, 1), "stopped": True})
             self.watch.trip_ended(lt)
+            self.fuel.trip_ended(lt)
             lt.status = "idle"
             lt.trip_id = None
             if self.live is not None:
@@ -941,6 +948,7 @@ class Store:
             self.db.commit()
         self.log(lt.truck.id, "trip_end", {"km": round(lt.trip_km, 1)})
         self.watch.trip_ended(lt)
+        self.fuel.trip_ended(lt)
 
     # ─── events and fleet stats ───────────────────────────────────────
 
