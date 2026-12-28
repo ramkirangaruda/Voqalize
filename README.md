@@ -75,6 +75,14 @@ English, and gives what they say back to every other truck on the road.
   our map, so your route stays the same; is the sign there?"). The driver answers by voice
   ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
   confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
+- **Tells the owner when a truck stops near a bar or liquor shop, and when advice is
+  ignored.** From the GPS it notices every stop during a trip, looks up what is next to it in
+  OpenStreetMap (bar, liquor or "MRP" wine shop, fuel, dhaba, rest area, repair, toll) and
+  alerts the fleet page at once (and the owner's phone, free, through ntfy): "T2 stopped
+  8 min, 56 m from a liquor shop; being near is not proof of going in". It also tracks the
+  advice it gives (take a break after 4.5 h, slow down, keep off a restricted road) and
+  reports what the driver did. Rules are the owner's to set; traffic jams, depots and
+  suggested rest stops do not raise alerts. See `docs/stops-and-advice.md`.
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -297,6 +305,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Driver reports, voting, retrieval, rerouting other trucks | **Real**, stored in SQLite and shared between all pages. |
 | Preloaded sample reports (four in NCR, three in Bengaluru) and the two city truck-hour rules | **Illustrative**, labelled "sample" on screen. |
 | Truck movement on the demo | **Simulated** (sped up). The Android app and `tools/replay_gps.py` feed real or recorded GPS instead. |
+| Stops near bars and liquor shops, advice followed or ignored | **Real** logic on real or replayed GPS, tested with replayed traces. Places are **real OpenStreetMap data** (looked up online, then cached), but many Indian liquor shops and dhabas are not on the map; the demo network uses seven **sample** places. Not yet tried in a real truck. |
 | Lane drift | **Simulated** signal. There is no camera or lane detection. |
 | Fleet history (last week's trips, km, warnings) | **Simulated**. Diesel is an estimate from assumed mileage per truck and ₹90 a litre. |
 | Truck dimensions, drivers and the T4 axle load | **Made up** for the demo. |
@@ -329,6 +338,11 @@ backend/
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
   app/store.py      shared state, simulation, trips, fleet stats
+  app/watch.py      stops during trips, advice followed or ignored, owner alerts
+  app/pois.py       OpenStreetMap places near the road (bars, liquor shops, fuel, dhabas)
+  app/advice.py     advice wording for drivers and owners
+  app/owner.py      the owner's rules and alerts (page push, ntfy phone push)
+  app/owner_api.py  /api/owner/... endpoints
   app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
   app/live.py       live state (truck positions, alert queue, trips): Redis or in memory
   app/keepawake.py  self-ping so a free host does not sleep
@@ -340,7 +354,8 @@ tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, l
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
-                    fleet, alerts, agent (voice), base (which server); vendored MapLibre,
+                    fleet, stops (owner alerts panel), alerts, agent (voice), base (which
+                    server); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
 android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by

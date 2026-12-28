@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/vendor/leaflet.css?v=8" />
   <link rel="stylesheet" href="/static/style.css?v=8" />
   <link rel="stylesheet" href="/static/fleet.css?v=8" />
+  <link rel="stylesheet" href="/static/stops.css?v=1" />
   <script src="/static/vendor/leaflet.js?v=8"></script>
 </head>
 <body class="flt">
@@ -25,6 +26,7 @@
     <select id="region"></select>
   </label>
   <button class="btn" id="signsBtn" title="Signs seen in street photos (Mapillary) that nothing we know explains">📷 Signs <span class="cnt" id="signsCount" hidden></span></button>
+  <button class="btn" id="stopsBtn" title="Stops near bars and liquor shops, long stops, and advice drivers did not follow">🚩 Stops &amp; advice <span class="cnt" id="stopsCount" hidden></span></button>
   <button class="btn" id="detailsBtn">Details</button>
   <button class="btn danger" id="reset" title="Remove driver reports and send every truck back to the start">Reset demo</button>
 </header>
@@ -84,8 +86,14 @@
   <div class="signlist decided" id="signsDecided"></div>
   <p class="muted small" style="font-size:11px">Photos and sign positions © Mapillary contributors, CC BY-SA 4.0.</p>
 </section>
+<section class="card drawer" id="stopsPanel">
+  <div class="rowhead"><b>Stops &amp; advice</b><span><button class="btn sm" id="rulesBtn">Rules</button> <button class="round sm" id="closeStops">✕</button></span></div>
+  <div id="stopsBody"><p class="muted small">Loading…</p></div>
+</section>
+<div id="ownerToasts"></div>
 <div class="tooltip" id="tip"></div>
 <script type="module" src="/static/fleet.js?v=8"></script>
+<script type="module" src="/static/stops.js?v=1"></script>
 <script>
   // If a page script fails to load (for example a stale cached file), say so instead of showing a blank map.
   function sayBroken(msg) {

@@ -37,6 +37,7 @@ from .actions import (
     ShowWarning,
     TripState,
 )
+from . import advice as advice_mod
 from . import places
 from .geo import NODES, TRUCKS, Restriction
 from .lang import LANG_NAME, SUPPORTED, detect, num, parse_number
@@ -265,6 +266,11 @@ W = {
     "where": ["ಎಲ್ಲಿ", "ಸ್ಥಳ","where", "location", "live", "कहाँ", "कहां", "kahan", "எங்கே", "இருப்பிடம்"],
     "all": ["ಎಲ್ಲಾ", "ಎಲ್ಲವನ್ನೂ","show all", "everyone", "all trucks", "reset", "सब दिखाओ", "सारे ट्रक", "எல்லா", "அனைத்து"],
 }
+
+# The fleet desk asking about stops near bars and liquor shops, or advice drivers ignored.
+STOP_WORDS = ["bar", "bars", "liquor", "wine shop", "wine shops", "alcohol", "drinking", "stopped", "stops", "ignored", "advice",
+              "शराब", "दारू", "ठेका", "रुका", "रुके", "सलाह", "மதுக்கடை", "நின்ற", "அறிவுரை",
+              "ಬಾರ್", "ಮದ್ಯ", "ನಿಲ್ಲಿಸಿ", "ನಿಂತ", "ಸಲಹೆ"]
 
 # Start words that mean start on their own (the rest of W["start"] only hint at it).
 START_STRONG = ["ಪ್ರಯಾಣ ಪ್ರಾರಂಭ", "ಪ್ರಾರಂಭಿಸು", "ಶುರು", "ಹೊರಡು", "ಹೊರಡೋಣ", "start", "begin", "let's go", "lets go", "शुरू", "चलो", "चलें", "shuru", "chalo", "தொடங்கு", "ஆரம்பி", "போகலாம்"]
@@ -946,6 +952,10 @@ class CoPilot:
                 return Reply(_t(L, "Hello. Ask me about trips, warnings, diesel or a driver.", "नमस्ते। ट्रिप, चेतावनी, डीज़ल या किसी ड्राइवर के बारे में पूछिए।", "வணக்கம். பயணங்கள், எச்சரிக்கைகள், டீசல், டிரைவர் பற்றி கேளுங்க.", "ನಮಸ್ಕಾರ. ಪ್ರಯಾಣ, ಎಚ್ಚರಿಕೆ, ಡೀಸೆಲ್ ಅಥವಾ ಚಾಲಕರ ಬಗ್ಗೆ ಕೇಳಿ."), L, intent="greet")
             return Reply(_t(L, f"Hello {first}. Ready when you are. Say start trip.", f"नमस्ते {who}। मैं तैयार हूँ। बोलिए, सफ़र शुरू करो।", f"வணக்கம் {who}. நான் தயார். பயணம் தொடங்கு என்று சொல்லுங்க.", f"ನಮಸ್ಕಾರ {self._kn_name(first)}. ನೀವು ಸಿದ್ಧರಾದಾಗ ನಾನೂ ಸಿದ್ಧ. ಪ್ರಯಾಣ ಪ್ರಾರಂಭಿಸು ಎಂದು ಹೇಳಿ."), L, intent="greet")
         if kind == "tired" and not manager:
+            # Recorded as rest advice (app/watch.py), with a safe place ahead when we know one.
+            given = self.store.watch.driver_tired(self.truck_id)
+            if given is not None:
+                return Reply(advice_mod.driver_text(given, L), L, intent="tired")
             return Reply(
                 _t(L, "If you feel sleepy, please pull over at the next safe spot and rest. I'll be here.", "अगर नींद आ रही है तो अगली सुरक्षित जगह पर गाड़ी रोककर थोड़ा आराम कर लीजिए। मैं यहीं हूँ।", "தூக்கம் வந்தா அடுத்த பாதுகாப்பான இடத்துல நிறுத்தி ஓய்வு எடுங்க. நான் இங்கதான் இருக்கேன்.", "ನಿದ್ದೆ ಬಂದರೆ ದಯವಿಟ್ಟು ಮುಂದಿನ ಸುರಕ್ಷಿತ ಜಾಗದಲ್ಲಿ ಲಾರಿ ನಿಲ್ಲಿಸಿ ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ. ನಾನು ಇಲ್ಲೇ ಇರುತ್ತೇನೆ."),
                 L, intent="tired",
@@ -1600,12 +1610,22 @@ class CoPilot:
                 return Reply(text, L, [ShowWarning(level="info", title=label(r.kind, "en").title(), body=r.note, restriction_id=r.id)], "approach")
             if alert.type == "sign" and alert.restriction_id:
                 return self._sign_alert(alert.restriction_id)
+            if alert.type == "advice" and alert.restriction_id:
+                return self._advice_alert(alert.restriction_id)
             if alert.type == "arrived":
                 return Reply(
                     _t(L, f"We've reached {self._dest_name(L)}. Trip complete. Drive safe.", f"{self._dest_name(L)} पहुँच गए। सफ़र पूरा हुआ।", f"{self._dest_name(L)} வந்துவிட்டோம். பயணம் முடிந்தது.", f"{self._dest_name(L)} ತಲುಪಿದ್ದೇವೆ. ಪ್ರಯಾಣ ಮುಗಿಯಿತು. ಸುರಕ್ಷಿತವಾಗಿರಿ."),
                     L, [TripState(status="arrived")], "arrived",
                 )
         return Reply("", L, [], "noop")
+
+    def _advice_alert(self, advice_id: str) -> Reply:
+        a = next((x for x in self.store.watch.tw(self.truck_id).advice if x.id == advice_id), None)
+        if a is None or a.status != "open":
+            return Reply("", self.lang, [], "noop")
+        text = advice_mod.driver_text(a, self.lang)
+        title = {"rest": "Time for a break", "speed": "Slow down"}.get(a.kind, "Advice")
+        return Reply(text, self.lang, [ShowWarning(level="info", title=title, body=advice_mod.driver_text(a, "en"))], "advice")
 
     # ─── fleet manager ────────────────────────────────────────────────
 
@@ -1635,6 +1655,8 @@ class CoPilot:
             return Intent("truck_detail", {"truck": tid}, 0.85)
         if _has(text, W["all"]):
             return Intent("show_all", {}, 0.85)
+        if _has(text, STOP_WORDS):
+            return Intent("stops_summary", {}, 0.85)
         if _has(text, ["unverified", "sign", "signs", "street photo", "बोर्ड", "साइन", "अपुष्ट", "பலகை", "ಫಲಕ", "ಬೋರ್ಡ್"]):
             return Intent("signs_summary", {}, 0.85)
         for name, words in (("warnings", W["warnings"]), ("driver_reports", W["reports"]), ("fuel", W["fuel"]),
@@ -1661,6 +1683,8 @@ class CoPilot:
             )
         if n == "signs_summary":
             return self._signs_summary()
+        if n == "stops_summary":
+            return self._stops_summary()
         if n == "warnings":
             return self._warnings(stats)
         if n == "driver_reports":
@@ -1674,6 +1698,35 @@ class CoPilot:
         if n == "summary":
             return self._summary(stats)
         return self._fallback()
+
+    def _stops_summary(self) -> Reply:
+        """Stops near bars or liquor shops, and advice drivers did not follow (app/watch.py)."""
+        L = self.lang
+        w = self.store.watch
+        stops = [s for s in w.stops_view(days=7, limit=200) if s["alcohol"] and not s["crawl"]]
+        ignored = [a for a in w.advice_view(days=7, limit=200) if a["status"] == "ignored" and a["kind"] != "route"]
+        if not stops and not ignored:
+            return Reply(_t(L, "In the last 7 days no truck stopped near a bar or liquor shop, and every piece of advice was followed.",
+                            "पिछले 7 दिनों में कोई ट्रक बार या शराब की दुकान के पास नहीं रुका, और हर सलाह मानी गई।",
+                            "கடந்த 7 நாட்களில் எந்த லாரியும் பார் அல்லது மதுக்கடை அருகே நிற்கவில்லை, எல்லா அறிவுரையும் பின்பற்றப்பட்டது.",
+                            "ಕಳೆದ 7 ದಿನಗಳಲ್ಲಿ ಯಾವ ಲಾರಿಯೂ ಬಾರ್ ಅಥವಾ ಮದ್ಯದಂಗಡಿ ಬಳಿ ನಿಲ್ಲಲಿಲ್ಲ, ಎಲ್ಲ ಸಲಹೆಗಳನ್ನೂ ಪಾಲಿಸಲಾಗಿದೆ."), L, [], "stops")
+        ns, ni = num(len(stops), L), num(len(ignored), L)
+        text = _t(L, f"Last 7 days: {ns} stop{'' if len(stops) == 1 else 's'} near a bar or liquor shop, and {ni} piece{'' if len(ignored) == 1 else 's'} of advice not followed.",
+                  f"पिछले 7 दिन: बार या शराब की दुकान के पास {ns} बार रुके, और {ni} सलाह नहीं मानी गई।",
+                  f"கடந்த 7 நாட்கள்: பார் அல்லது மதுக்கடை அருகே {ns} நிறுத்தங்கள், {ni} அறிவுரைகள் பின்பற்றப்படவில்லை.",
+                  f"ಕಳೆದ 7 ದಿನಗಳು: ಬಾರ್ ಅಥವಾ ಮದ್ಯದಂಗಡಿ ಬಳಿ {ns} ನಿಲುಗಡೆಗಳು, {ni} ಸಲಹೆಗಳನ್ನು ಪಾಲಿಸಿಲ್ಲ.")
+        if stops:
+            s0 = stops[0]
+            who = TRUCKS[s0["truck_id"]].driver.split()[0] if s0["truck_id"] in TRUCKS else s0["truck_id"]
+            m = num(round((s0["duration_s"] or 0) / 60), L)
+            text += _t(L, f" Latest: {who}, {m} minutes near {s0['alcohol']['name'] or 'one'}.",
+                       f" ताज़ा: {who}, {s0['alcohol']['name'] or 'एक दुकान'} के पास {m} मिनट।",
+                       f" சமீபத்தியது: {who}, {s0['alcohol']['name'] or 'ஒரு கடை'} அருகே {m} நிமிடம்.",
+                       f" ಇತ್ತೀಚಿನದು: {who}, {s0['alcohol']['name'] or 'ಒಂದು ಅಂಗಡಿ'} ಬಳಿ {m} ನಿಮಿಷ.")
+            text += _t(L, " Being near is not proof of going in.", " पास होना अंदर जाने का सबूत नहीं है।",
+                       " அருகில் இருப்பது உள்ளே போனதற்கு சான்று அல்ல.", " ಹತ್ತಿರ ಇರುವುದು ಒಳಗೆ ಹೋದದ್ದಕ್ಕೆ ಸಾಕ್ಷಿ ಅಲ್ಲ.")
+        trucks = sorted({x["truck_id"] for x in stops} | {x["truck_id"] for x in ignored})
+        return Reply(text, L, [FleetFilter(truck_ids=trucks, metric="warnings", title="Stops and advice")], "stops")
 
     def _signs_summary(self) -> Reply:
         L = self.lang

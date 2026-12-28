@@ -4,6 +4,11 @@
   python tools/replay_gps.py --server http://localhost:8000 --truck T4 --gpx my_drive.gpx --rate 5
 
 ``--route`` drives the truck's own planned route (fetched from the server) with GPS noise.
+``--stop-at-km 9.1 --stop-min 8`` parks there for 8 minutes on the way (GPS wobble, speed 0),
+to show stop detection and the owner's alerts. ``--warp`` gives each fix a phone time one
+second after the last, however fast they are sent, so with ``--rate 20`` an 8-minute stop
+replays in 24 seconds and still counts as 8 minutes. Use ``--warp`` on a demo server only: the
+phone clock it sends runs ahead of the real one, so start a new trip before a real phone.
 ``--gpx`` replays a recorded file (any GPX with <trkpt lat lon><time>). ``--rate`` plays it
 faster than real time (5 = five times faster). The truck must have a trip started
 (POST /api/trucks/T2/start, or the Start button) for progress to count.
@@ -58,6 +63,17 @@ def from_route(points, speed: float, noise: float):
     return out
 
 
+def add_stop(fixes, at_km: float, minutes: float, noise: float, speed: float):
+    """Insert ``minutes`` of standing still (one fix a second) where the route reaches ``at_km``
+    (route fixes are ``speed`` metres apart)."""
+    rnd = random.Random(11)
+    i = max(0, min(len(fixes) - 1, round(at_km * 1000 / speed)))
+    lat, lng = fixes[i]["lat"], fixes[i]["lng"]
+    still = [{"lat": lat + rnd.gauss(0, noise) / 110570, "lng": lng + rnd.gauss(0, noise) / (111320 * math.cos(math.radians(lat))),
+              "acc": round(noise + 3, 1), "speed": abs(rnd.gauss(0, 0.2)), "bearing": None} for _ in range(int(minutes * 60))]
+    return fixes[:i] + still + fixes[i:]
+
+
 def from_gpx(path: str):
     text = open(path, encoding="utf-8").read()
     out, last_t = [], None
@@ -81,6 +97,9 @@ def main() -> None:
     ap.add_argument("--speed", type=float, default=15.0, help="m/s for --route (15 = 54 km/h)")
     ap.add_argument("--noise", type=float, default=6.0, help="metres of GPS noise for --route")
     ap.add_argument("--rate", type=float, default=1.0, help="play this many times faster than real time")
+    ap.add_argument("--stop-at-km", type=float, help="park at this km of the route on the way")
+    ap.add_argument("--stop-min", type=float, default=8.0, help="minutes to park for --stop-at-km")
+    ap.add_argument("--warp", action="store_true", help="phone time moves 1 s per fix (demo servers only)")
     a = ap.parse_args()
     base = a.server.rstrip("/")
     if a.gpx:
@@ -90,11 +109,13 @@ def main() -> None:
         if not me.get("route"):
             raise SystemExit("this truck has no route yet; start a trip first")
         fixes = from_route(me["route"]["points"], a.speed, a.noise)
+        if a.stop_at_km is not None:
+            fixes = add_stop(fixes, a.stop_at_km, a.stop_min, a.noise, a.speed)
     print(f"{len(fixes)} fixes for {a.truck}, {a.rate}x speed")
     t0 = time.time()
     for i, f in enumerate(fixes):
         body = {k: v for k, v in f.items() if not k.startswith("_")}
-        body["t"] = int(time.time() * 1000)
+        body["t"] = int((t0 + i) * 1000) if a.warp else int(time.time() * 1000)
         r = call(f"{base}/api/trucks/{a.truck}/fix", body)
         if i % 20 == 0 or r.get("rerouted") or not r.get("accepted"):
             print(f"{i:5d}  {r.get('gps', '-'):10s} km {r.get('km', '-')}  left {r.get('remaining_km', '-')}  {'REROUTED ' if r.get('rerouted') else ''}{r.get('reason', '')}")
