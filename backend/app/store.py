@@ -25,6 +25,7 @@ from . import db as dbmod
 from . import geo, livegps, roadnet
 from .chalans import ChalanLog
 from .fuel import FuelBook
+from .music import MusicDesk
 from .signs import SignCheck
 from .watch import Watch
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
@@ -149,6 +150,7 @@ class Store:
         self.rev = 0
         # Traffic signs from Mapillary street photos along the routes (does nothing without a token).
         self.signs = SignCheck(self)
+        self.music = MusicDesk(self.db)
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
         self._alert_seq = 0
         # Called with (truck_id, alert dict) whenever an alert is raised. The web layer

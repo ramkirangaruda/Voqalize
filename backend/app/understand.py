@@ -29,7 +29,7 @@ import time
 
 from loguru import logger
 
-from . import llm
+from . import llm, music
 from .copilot import SENSOR, CoPilot, Intent, Reply
 from .geo import TRUCKS
 from .lang import LANG_NAME, SUPPORTED
@@ -66,7 +66,7 @@ def _kind_prop(desc: str) -> dict:
 SHARED_TOOLS = [
     _tool("switch_language", "The speaker asks to talk in another language.", {"lang": {"type": "string", "enum": list(SUPPORTED)}}, ["lang"]),
     _tool("small_talk", "Greeting, thanks, bye, 'can you hear me', 'who are you', 'how are you', 'I'm sleepy/tired', 'where am I', "
-          "or something the app can't do (weather, songs, news: kind=offtopic), or a plain ok (kind=ack).",
+          "or something the app can't do (weather, news, cricket: kind=offtopic), or a plain ok (kind=ack). Music has its own tools.",
           {"kind": {"type": "string", "enum": SMALL_KINDS}}, ["kind"]),
     _tool("reply", "Anything else said to the co-pilot that no other tool covers: answer in at most two short sentences, "
           "in the reply language. Never state road facts, distances or fleet numbers, never say the app did something.",
@@ -75,6 +75,14 @@ SHARED_TOOLS = [
           {"best_guess": {"type": "string", "enum": sorted(NO_ARG_TOOLS)}}),
     _tool("ignore", "Not said to the co-pilot at all: radio, a song, a phone call, talk with someone else in the cab, noise."),
 ]
+
+_MUSIC_PROPS = {
+    "language": {"type": "array", "items": {"type": "string", "enum": list(music.MUSIC_LANGS)}, "description": "language of the songs, if said (bho = Bhojpuri)"},
+    "kind": {"type": "array", "items": {"type": "string", "enum": list(music.GENRES)}, "description": "devotional = bhajan/kirtan/bhakti; dance = kuthu/bhangra/party"},
+    "era": {"type": "array", "items": {"type": "string", "enum": list(music.ERAS)}, "description": "retro = old/purane/evergreen"},
+    "mood": {"type": "array", "items": {"type": "string", "enum": list(music.MOODS)}},
+    "singer": {"type": "array", "items": {"type": "string"}, "description": "singer or composer names, as said, in Latin letters"},
+}
 
 DRIVER_TOOLS = [
     _tool("start_trip", "Start driving the planned trip (or plan one to the set destination)."),
@@ -96,6 +104,16 @@ DRIVER_TOOLS = [
     _tool("reported_hazards", "What other drivers have reported (on the route or nearby); can name one kind.", _kind_prop("only if asked about one kind")),
     _tool("help", "What can I say / what can you do."),
     _tool("why", "Why did you warn me / why this route."),
+    _tool("play_music", "The driver wants music played now ('gaane lagao', 'Ilaiyaraaja paattu podu', 'something lively'). "
+          "Fill only what was said.", {**_MUSIC_PROPS, "sleepy": {"type": "boolean", "description": "the driver said they are sleepy or tired"}}),
+    _tool("music_preference", "The driver tells you what music they like or don't like, without asking to play it now "
+          "('I like old Tamil songs', 'bhajan pasand nahi').",
+          {**_MUSIC_PROPS, "dislike_language": {"type": "array", "items": {"type": "string", "enum": list(music.MUSIC_LANGS)}},
+           "dislike_kind": {"type": "array", "items": {"type": "string", "enum": list(music.GENRES)}},
+           "app": {"type": "string", "enum": list(music.PROVIDERS), "description": "the music app they use, if said"}}),
+    _tool("music_control", "About the music playing now: pause it, play it again, next song, something different, "
+          "the driver likes it, or doesn't like it.",
+          {"op": {"type": "string", "enum": ["pause", "resume", "next_song", "other", "like", "dislike"]}}, ["op"]),
 ]
 
 MANAGER_TOOLS = [
@@ -152,6 +170,9 @@ def context(cp: CoPilot, text: str, heard_lang: str) -> str:
             trip += f", {max(0.0, lt.route.km - lt.km):.0f} km left"
         lines.append(f"Truck: {t.height_m} m tall, {t.gvw_t} t. {trip}.")
     lines.append(f"Waiting for: {waiting_for(cp)}.")
+    if cp.role == "driver" and cp._music_active():
+        st = music.BY_ID.get(cp.music_now["station"])
+        lines.append(f"Music the co-pilot started a little while ago: {st.title['en'] if st else cp.music_now['station']}.")
     recent = list(cp.history)[-4:]
     if recent:
         lines.append("Recent lines:")
@@ -246,11 +267,40 @@ def _one(cp: CoPilot, name: str, a: dict, conf: float, allowed: set[str]) -> Int
         place = str(a.get("place", "")).strip()
         # Mid-trip, only a very sure reading changes the destination without a "Change it to ...?"
         return Intent("set_destination", {"place": place, "phrase": place, "certain": conf >= 0.9}, conf) if place else Intent("clarify", {}, 0.0)
+    if name in ("play_music", "music_preference"):
+        said = music_args(a)
+        return Intent("play_music" if name == "play_music" else "music_pref", said, conf)
+    if name == "music_control":
+        op = a.get("op")
+        return Intent("music_control", {"op": op}, conf) if op in ("pause", "resume", "next_song", "other", "like", "dislike") else Intent("clarify", {}, 0.0)
     if name == "unverified_signs":
         return Intent("signs_summary", {}, conf)
     if name == "truck_detail":
         return Intent("truck_detail", {"truck": a.get("truck")}, conf) if a.get("truck") in TRUCKS else Intent("clarify", {}, 0.0)
     return Intent(name, {}, conf)
+
+
+def music_args(a: dict) -> dict:
+    """The model's music arguments in the shape ``music.parse`` gives, every value checked.
+    A singer we know by another spelling ("Ilayaraja") is matched to our station."""
+
+    def listed(key: str, allowed) -> list[str]:
+        v = a.get(key) or []
+        v = [v] if isinstance(v, str) else v
+        return [x for x in v if x in allowed][:6] if isinstance(v, list) else []
+
+    singers: list[str] = []
+    for name in (a.get("singer") or [])[:4] if isinstance(a.get("singer"), list) else []:
+        name = " ".join(str(name).split())[:40]
+        known = music.parse(name)["artists"]
+        singers += known or ([name] if name else [])
+    return {
+        "langs": listed("language", music.MUSIC_LANGS), "genres": listed("kind", music.GENRES), "eras": listed("era", music.ERAS),
+        "moods": listed("mood", music.MOODS), "artists": list(dict.fromkeys(singers)),
+        "avoid_langs": listed("dislike_language", music.MUSIC_LANGS), "avoid_genres": listed("dislike_kind", music.GENRES),
+        "provider": a.get("app") if a.get("app") in music.PROVIDERS else "",
+        "negative": bool(a.get("dislike_language") or a.get("dislike_kind")), "tired": bool(a.get("sleepy")),
+    }
 
 
 def merge(rules: Intent, model: list[Intent]) -> list[Intent]:

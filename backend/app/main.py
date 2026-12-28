@@ -49,7 +49,7 @@ from voqalize.sdk import SessionRejected, run_session, serve
 from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
-from . import chalan_api, fuel_api, llm, owner_api, understand
+from . import chalan_api, fuel_api, llm, music, owner_api, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
 from .identity import IdentityCheck
@@ -639,6 +639,74 @@ async def chat(body: ChatBody) -> dict:
         "understood": reply.understood,
         "via": reply.via,
     }
+
+
+# ─── music for the road (app/music.py): picks open in the driver's own music app ────
+
+
+class MusicPrefsBody(BaseModel):
+    prefs: dict = Field(default_factory=dict)
+
+
+class MusicSayBody(BaseModel):
+    text: str = Field("", max_length=300)
+
+
+class MusicFeedback(BaseModel):
+    station: str = Field(..., max_length=80)
+    kind: str = Field(..., pattern="^(played|like|dislike|skip)$")
+
+
+def _music_truck(truck_id: str) -> str:
+    if truck_id not in store.trucks:
+        raise HTTPException(404, "no such truck")
+    return truck_id
+
+
+@app.get("/api/music/catalogue")
+def music_catalogue(lang: str = "en") -> dict:
+    return {"stations": [s.as_dict(lang) for s in music.CATALOGUE], "providers": {k: v["name"] for k, v in music.PROVIDERS.items()},
+            "langs": list(music.MUSIC_LANGS), "genres": list(music.GENRES), "eras": list(music.ERAS), "moods": list(music.MOODS)}
+
+
+@app.get("/api/music/{truck_id}")
+def music_for(truck_id: str, lang: str = "en", hour: int | None = Query(None, ge=0, le=23), tired: bool = False) -> dict:
+    """What to play now for this driver. While the truck moves there is one pick (no list to
+    read at the wheel); stopped, a few. ``hour`` is the phone's local hour (default: India time)."""
+    tid = _music_truck(truck_id)
+    L = lang if lang in ("en", "hi", "ta", "kn") else "en"
+    ctx = music.trip_context(store, tid, L, hour=hour, tired=tired)
+    prefs = store.music.prefs(tid)
+    provider = prefs.get("provider") or music.DEFAULT_PROVIDER
+    picks = store.music.suggest(tid, ctx, n=1 if ctx.moving else 5)
+    return {"prefs": prefs, "moving": ctx.moving, "hour": ctx.hour, "night": ctx.night,
+            "picks": [p.as_dict(L, provider) for p in picks], "providers": {k: v["name"] for k, v in music.PROVIDERS.items()},
+            "packages": {k: v["package"] for k, v in music.PROVIDERS.items()}}
+
+
+@app.put("/api/music/{truck_id}/prefs")
+def music_set_prefs(truck_id: str, body: MusicPrefsBody) -> dict:
+    tid = _music_truck(truck_id)
+    if store.trucks[tid].status == "driving":
+        raise HTTPException(409, "set music while stopped")
+    return {"prefs": store.music.save_prefs(tid, body.prefs)}
+
+
+@app.post("/api/music/{truck_id}/prefs/say")
+def music_say_prefs(truck_id: str, body: MusicSayBody) -> dict:
+    """ "I like old Tamil songs, no devotional", typed or spoken, read into the prefs."""
+    tid = _music_truck(truck_id)
+    prefs, changed = store.music.learn(tid, body.text)
+    return {"prefs": prefs, "changed": changed}
+
+
+@app.post("/api/music/{truck_id}/feedback")
+def music_feedback(truck_id: str, body: MusicFeedback) -> dict:
+    tid = _music_truck(truck_id)
+    if not store.music.known(body.station):
+        raise HTTPException(400, "unknown station")
+    store.music.log(tid, body.station, body.kind)
+    return {"ok": True}
 
 
 @app.get("/api/understanding")

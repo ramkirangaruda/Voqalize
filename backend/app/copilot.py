@@ -32,13 +32,16 @@ from .actions import (
     FleetFilter,
     FleetFocus,
     FocusMap,
+    MusicControl,
+    MusicPrefs,
+    PlayMusic,
     SetLanguage,
     ShowRoute,
     ShowWarning,
     TripState,
 )
 from . import advice as advice_mod
-from . import places
+from . import music, places
 from .geo import NODES, TRUCKS, Restriction
 from .lang import LANG_NAME, SUPPORTED, detect, num, parse_number
 from .retrieval import retrieve
@@ -88,6 +91,8 @@ PENDING_TTL_S = 90  # a hazard report waiting for "yes" is dropped after this lo
 RISK = {
     "start_trip": "act", "reroute": "act", "pause": "act", "resume": "act", "switch_language": "act",
     "set_destination": "act", "hazard_still_there": "act",
+    # Music starts another app making sound in the cab: a misheard line must not do that.
+    "play_music": "act", "music_control": "act",
     "report_hazard": "share", "hazard_gone": "share",
 }
 # Replies that end in a question the driver must answer before anything happens.
@@ -415,6 +420,10 @@ class CoPilot:
         # A "did you mean ...?" question waiting for yes or no: {"intent": Intent, "at": t}.
         self.awaiting: dict | None = None
         self.history: deque[tuple[str, str]] = deque(maxlen=8)
+        # The station this conversation last started: {"station": id, "at": t}. A short "skip"
+        # or "something else" soon after is about the music (app/music.py).
+        self.music_now: dict | None = None
+        self.music_hour = music.local_hour  # the driver's local hour (tests set it)
         self.last_bot = ""
         self.last_bot_at = -1e9
         self._lang_streak: tuple[str, int] = (self.lang, 0)
@@ -587,6 +596,10 @@ class CoPilot:
                 return Intent("yes", {}, sure)
         if self._sign_question_open() and self._is_sign_answer(text):
             return Intent("sign_answer", {"text": text}, sure)
+        heard_music = music.classify(text, self._music_active())
+        if heard_music is not None:
+            name, args, conf = heard_music
+            return Intent(name, args, conf)
         phrase, certain = parse_destination(text)
         if phrase:
             lt = self.store.trucks[self.truck_id]
@@ -746,6 +759,12 @@ class CoPilot:
         if it.name == "report_hazard":
             lbl = label(a["kind"], L)
             return _t(L, f"Did you say {lbl}?", f"क्या आपने {lbl} कहा?", f"{lbl}ன்னு சொன்னீங்களா?", f"{lbl} ಎಂದು ಹೇಳಿದಿರಾ?")
+        if it.name == "play_music" or (it.name == "music_control" and a.get("op") in ("other", "dislike", "resume")):
+            if it.name == "music_control" and a.get("op") != "resume":
+                return _t(L, "Should I put on something else?", "कुछ और गाने लगा दूँ?", "வேற பாட்டு போடட்டுமா?", "ಬೇರೆ ಹಾಡು ಹಾಕಲೇ?")
+            return _t(L, "Should I put on some music?", "गाने लगा दूँ?", "பாட்டு போடட்டுமா?", "ಹಾಡು ಹಾಕಲೇ?")
+        if it.name == "music_control":
+            return _t(L, "Is that about the music?", "गाने के बारे में कह रहे हैं?", "பாட்டைப் பத்தி சொல்றீங்களா?", "ಹಾಡಿನ ಬಗ್ಗೆ ಹೇಳುತ್ತಿದ್ದೀರಾ?")
         if it.name == "smalltalk" and a.get("kind") == "whereami":
             return _t(L, "Do you want to know where you are?", "आप कहाँ हैं, बताऊँ?", "நீங்க எங்க இருக்கீங்கன்னு சொல்லட்டுமா?", "ನೀವು ಎಲ್ಲಿದ್ದೀರಿ ಎಂದು ಹೇಳಲೇ?")
         return None
@@ -795,6 +814,8 @@ class CoPilot:
             if not self._sign_question_open():
                 return self._fallback()
             return self._sign_answer(str(a.get("text", ""))) or self._fallback()
+        if n in ("play_music", "music_pref", "music_control"):
+            return self._music(it)
         if n == "hazard_still_there":
             return self._vote(True)
         if n == "hazard_gone":
@@ -1195,6 +1216,87 @@ class CoPilot:
             f" உறுதி செய்யப்படாதது: ஒரு சாலைப் புகைப்படத்தில் {dist} கிலோமீட்டரில் {lbl} பலகை தெரிகிறது.",
             f" ಖಚಿತವಾಗಿಲ್ಲ: ರಸ್ತೆ ಫೋಟೋದಲ್ಲಿ {dist} ಕಿಲೋಮೀಟರ್‌ನಲ್ಲಿ {lbl} ಫಲಕ ಕಂಡಿದೆ.",
         )
+
+    # ─── music (app/music.py) ─────────────────────────────────────────
+
+    def _music_active(self) -> bool:
+        return self.music_now is not None and self.clock() - self.music_now["at"] < 90 * 60
+
+    def _music_context(self, tired: bool = False) -> music.Context:
+        return music.trip_context(self.store, self.truck_id, self.lang, hour=self.music_hour(), tired=tired)
+
+    def _music(self, it: Intent) -> Reply:
+        L = self.lang
+        a = dict(it.args)
+        desk = self.store.music
+        tid = self.truck_id
+        if it.name == "music_pref":
+            prefs, changed = music.merge(desk.prefs(tid), a)
+            if not changed:
+                return Reply(_t(L, "Which music do you like? Say for example: old Hindi songs, or bhajans.",
+                                "आपको कैसे गाने पसंद हैं? जैसे बोलिए: पुराने हिंदी गाने, या भजन।",
+                                "உங்களுக்கு என்ன பாட்டு பிடிக்கும்? உதாரணமா: பழைய தமிழ் பாடல்கள், அல்லது பக்தி பாடல்கள்.",
+                                "ನಿಮಗೆ ಯಾವ ಹಾಡುಗಳು ಇಷ್ಟ? ಉದಾಹರಣೆಗೆ: ಹಳೆಯ ಕನ್ನಡ ಹಾಡುಗಳು, ಅಥವಾ ಭಕ್ತಿ ಗೀತೆಗಳು."), L, [], "music_pref_ask")
+            prefs = desk.save_prefs(tid, prefs)
+            what = music.describe_changes(changed, L)
+            return Reply(_t(L, f"Noted: {what}. Say play songs whenever you want.", f"याद रखा: {what}। जब चाहें बोलिए, गाने लगाओ।",
+                            f"நினைவில் வைத்தேன்: {what}. வேணும்போது பாட்டு போடுன்னு சொல்லுங்க.",
+                            f"ನೆನಪಿಟ್ಟುಕೊಂಡೆ: {what}. ಬೇಕಾದಾಗ ಹಾಡು ಹಾಕು ಎಂದು ಹೇಳಿ."), L, [MusicPrefs(prefs=prefs)], "music_pref")
+        if it.name == "music_control":
+            op = a.get("op")
+            cur = self.music_now["station"] if self.music_now else None
+            if op in ("pause", "resume", "next_song"):
+                if op == "next_song" and cur:
+                    desk.log(tid, cur, "skip")
+                said = {"pause": _t(L, "Music paused.", "गाना रोक दिया।", "பாட்டை நிறுத்தினேன்.", "ಹಾಡು ನಿಲ್ಲಿಸಿದೆ."),
+                        "resume": _t(L, "Playing again.", "फिर से चला दिया।", "மீண்டும் போட்டேன்.", "ಮತ್ತೆ ಹಾಕಿದೆ."),
+                        "next_song": _t(L, "Next song.", "अगला गाना।", "அடுத்த பாட்டு.", "ಮುಂದಿನ ಹಾಡು.")}[op]
+                return Reply(said, L, [MusicControl(op=op)], f"music_{op}")
+            if op == "like":
+                if cur:
+                    desk.log(tid, cur, "like")
+                return Reply(_t(L, "Glad you like it. I'll remember.", "अच्छा लगा तो याद रखूँगा।", "பிடிச்சதா, நினைவில் வைக்கிறேன்.", "ಇಷ್ಟವಾಯಿತು ಅಂದರೆ ನೆನಪಿಟ್ಟುಕೊಳ್ಳುತ್ತೇನೆ."), L, [], "music_like")
+            if op in ("dislike", "other"):
+                if cur:
+                    desk.log(tid, cur, "dislike" if op == "dislike" else "skip")
+                return self._play_music({}, autoplay=True, lead=_t(L, "Okay, something else.", "ठीक है, कुछ और।", "சரி, வேற ஏதாவது.", "ಸರಿ, ಬೇರೆ ಏನಾದರೂ."))
+            return self._fallback()
+        return self._play_music(a, autoplay=True)
+
+    def _play_music(self, req: dict, autoplay: bool, lead: str = "") -> Reply:
+        L = self.lang
+        desk = self.store.music
+        tid = self.truck_id
+        tired = bool(req.get("tired"))
+        ctx = self._music_context(tired=tired)
+        picks = desk.suggest(tid, ctx, req, n=1 if ctx.moving else 4)
+        if not picks:
+            return Reply(_t(L, "I couldn't find music like that. Try saying a language or a singer.",
+                            "ऐसे गाने नहीं मिले। कोई भाषा या गायक का नाम बोलिए।",
+                            "அப்படி பாட்டு கிடைக்கல. ஒரு மொழி அல்லது பாடகர் பெயர் சொல்லுங்க.",
+                            "ಅಂತಹ ಹಾಡು ಸಿಗಲಿಲ್ಲ. ಒಂದು ಭಾಷೆ ಅಥವಾ ಗಾಯಕರ ಹೆಸರು ಹೇಳಿ."), L, [], "music_none")
+        prefs = desk.prefs(tid)
+        provider = req.get("provider") or prefs.get("provider") or music.DEFAULT_PROVIDER
+        top = picks[0]
+        title = top.station.name(L)
+        app = music.PROVIDERS[provider]["name"]
+        desk.log(tid, top.station.id, "played", {"hour": ctx.hour, "moving": ctx.moving, "tired": tired})
+        self.music_now = {"station": top.station.id, "at": self.clock()}
+        parts = [lead] if lead else []
+        if tired and ctx.moving:
+            parts.append(_t(L, "If you're sleepy, please stop at the next dhaba for tea and a rest. Music won't keep you safe.",
+                            "नींद आ रही है तो अगले ढाबे पर रुककर चाय पीजिए और थोड़ा आराम कीजिए। गाने से नींद नहीं जाती।",
+                            "தூக்கம் வந்தா அடுத்த தாபாவில் நிறுத்தி டீ குடிச்சு ஓய்வு எடுங்க. பாட்டு தூக்கத்தை போக்காது.",
+                            "ನಿದ್ದೆ ಬಂದರೆ ಮುಂದಿನ ಢಾಬಾದಲ್ಲಿ ನಿಲ್ಲಿಸಿ ಟೀ ಕುಡಿದು ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ. ಹಾಡು ನಿದ್ದೆ ಓಡಿಸುವುದಿಲ್ಲ."))
+        parts.append(_t(L, f"Playing {title} on {app}.", f"{app} पर {title} लगा रहा हूँ।", f"{app}ல {title} போடறேன்.", f"{app}ನಲ್ಲಿ {title} ಹಾಕುತ್ತಿದ್ದೇನೆ."))
+        if not ctx.moving and len(picks) > 1:
+            parts.append(_t(L, "Other choices are on the screen.", "और विकल्प स्क्रीन पर हैं।", "மற்ற தேர்வுகள் திரையில் உள்ளன.", "ಇತರ ಆಯ್ಕೆಗಳು ಪರದೆಯ ಮೇಲಿವೆ."))
+        action = PlayMusic(
+            station=top.station.id, title=title, query=top.station.query, reason=music.reason(top, L), provider=provider,
+            links=music.links(top.station.query), autoplay=autoplay, moving=ctx.moving,
+            choices=[p.as_dict(L, provider) for p in picks[1:]] if not ctx.moving else [],
+        )
+        return Reply(" ".join(parts), L, [action], "music_play")
 
     def _help(self) -> Reply:
         L = self.lang
