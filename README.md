@@ -75,6 +75,17 @@ English, and gives what they say back to every other truck on the road.
   our map, so your route stays the same; is the sign there?"). The driver answers by voice
   ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
   confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
+- **Finds cheap, good places to eat on the way.** Along every route it lists the dhabas,
+  restaurants and tea stalls next to the road (from OpenStreetMap, built offline), and scores
+  them for what a truck driver cares about: cheap, room to park a truck, open when the truck
+  gets there, veg or non-veg as the driver likes, on this side of the road, and what other
+  drivers said about it. Near meal times it speaks up first ("Lunch stop in 28 km, about 30
+  minutes: Punjabi Dhaba, on your left. Cheap, truck parking."), each route choice shows its
+  food stops, and the driver can ask "कहाँ खाना खाऊँ?" or "veg dhaba kitni door hai?". After a
+  stop of ten minutes or more it asks how the food was; "four stars, thali was eighty rupees,
+  parking yes" is read back, saved on a yes and used for every other truck. A driver can add a
+  dhaba the map does not have by voice or with a tap. The fleet desk sees each truck's next food
+  stop, where drivers stopped to eat and for how long, and the best-rated places.
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -306,6 +317,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Turn-by-turn steps | **Real**, worked out from the route's road pieces (junctions, slip roads, name changes). No lane data, and OpenStreetMap junction detail in India is uneven, so an odd "U-turn" or a missed slight turn is possible. |
 | Map tiles | **Real** OpenStreetMap data drawn from OpenFreeMap's free tiles; plain OpenStreetMap tiles are the fallback if those cannot be reached. |
 | Street-photo signs (Mapillary) | **Real data** once a free Mapillary token is set; off without one. Coverage on Indian roads is patchy and photos can be years old; Mapillary's sign types do not include the number on the sign, so whoever confirms one supplies it. Shown only as **unverified** until a person confirms it. |
+| Food stops (dhabas, restaurants) | **Real OpenStreetMap places** once `food.json.gz` is downloaded (`tools/get_roads.py`) or built (`tools/build_food.py`); without it only the places drivers add. Prices, ratings and truck parking are mostly **not in OpenStreetMap for India**: "cheap" is guessed from the kind of place and its name until drivers rate it, and "truck parking" is often a guess from a nearby fuel pump or parking area (shown as "likely"). Opening hours are used only when mapped. |
 | Cab noise | **Mitigated, not measured.** The Android app opens the mic in phone-call mode (the phone's echo canceller and noise suppressor), prefers a Bluetooth or wired headset, and drops noise and echo lines; misheard words are handled as above. How well this works over a real engine needs the field test in docs/noisy-cab.md. |
 
 ## Layout
@@ -328,18 +340,20 @@ backend/
   app/retrieval.py  search over the shared driver hazard reports
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
+  app/food.py       food stops along a route: OSM places, scoring, meal timing, driver ratings
+  app/foodtalk.py   food by voice: where to eat, rate after a stop, add a dhaba, veg or non-veg
   app/store.py      shared state, simulation, trips, fleet stats
   app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
   app/live.py       live state (truck positions, alert queue, trips): Redis or in memory
   app/keepawake.py  self-ping so a free host does not sleep
   migrations/       numbered SQL migrations (*.pg.sql run on PostgreSQL only)
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
-backend/data/       roads.json.gz (downloaded or built), local_rules.json (city truck hours)
-tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, load_roads_db),
+backend/data/       roads.json.gz and food.json.gz (downloaded or built), local_rules.json (city truck hours)
+tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, load_roads_db, build_food),
                     smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py
 frontend/
   index.html, driver.html, fleet.html
-  static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
+  static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache, foodui),
                     fleet, alerts, agent (voice), base (which server); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
