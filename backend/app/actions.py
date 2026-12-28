@@ -113,3 +113,10 @@ class MusicPrefs(Action, name="music_prefs"):
     """The driver's music taste changed; the page refreshes its music panel."""
 
     prefs: dict
+class ShowFood(Action, name="show_food"):
+    """Food stops along the route on screen (the driver asked where to eat, or a meal is
+    coming up): the pick for the next meal and the good stops ahead, nearest first."""
+
+    stops: list[dict] = []
+    meal: dict | None = None
+    focus_id: str | None = None

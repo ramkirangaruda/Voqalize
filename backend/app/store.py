@@ -26,6 +26,7 @@ from . import geo, livegps, roadnet
 from .chalans import ChalanLog
 from .fuel import FuelBook
 from .music import MusicDesk
+from .food import FoodGuide
 from .signs import SignCheck
 from .watch import Watch
 from .geo import EDGES, NODES, TRUCKS, Restriction, Route, Truck
@@ -151,6 +152,8 @@ class Store:
         # Traffic signs from Mapillary street photos along the routes (does nothing without a token).
         self.signs = SignCheck(self)
         self.music = MusicDesk(self.db)
+        # Food stops along the routes: OpenStreetMap places plus drivers' ratings (app/food.py).
+        self.food = FoodGuide(self)
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
         self._alert_seq = 0
         # Called with (truck_id, alert dict) whenever an alert is raised. The web layer
@@ -348,6 +351,7 @@ class Store:
             self.rev += 1
             self.signs.reset_decisions()
             self.fuel.reset()
+            self.food.reset()
             for tid in self.trucks:
                 self.trucks[tid] = LiveTruck(TRUCKS[tid])
                 self._default_trip(self.trucks[tid])
@@ -677,6 +681,16 @@ class Store:
             if key not in lt.alerted:
                 lt.alerted.add(key)
                 self._alert(lt, "sign", s.id, f"unverified {KIND_LABEL_EN.get(s.kind, s.kind)} sign in {d:.1f} km (street photo)")
+        for key, pid, text in self.food.alerts_for(lt):
+            lt.alerted.add(key)
+            self._alert(lt, "food_near" if key.startswith("foodnear:") else "food", pid, text)
+
+    def _food_stop(self, lt: LiveTruck, stopped: bool) -> None:
+        """Notice a truck standing at a place to eat; when it drives off after a real stop, ask
+        the driver how it was (the co-pilot speaks the "food_rate" alert)."""
+        ended = self.food.observe(lt, stopped, self.sim_factor if lt.source != "gps" else 1.0)
+        if ended is not None:
+            self._alert(lt, "food_rate", ended.id, f"stopped at {ended.name}: how was it?")
 
     # ─── real GPS ─────────────────────────────────────────────────────
 
@@ -721,6 +735,8 @@ class Store:
                     self._alert_approach(lt)
                     if d.arrived and lt.status != "arrived":
                         self._finish(lt)
+                speed = lt.live["speed"]
+                self._food_stop(lt, speed is not None and speed < 1.0)
                 if lt.trip_id:
                     self._breadcrumb(lt, fix)
             out.update({"km": round(lt.km, 2), "remaining_km": round((lt.route.km - lt.km) if lt.route else 0.0, 1), "lateral_m": d.lateral_m})
@@ -869,6 +885,8 @@ class Store:
             # Signs seen in street photos that nothing we know explains (never blocks the route).
             "unverified": len(self.signs.unverified_on_route(r)),
             "signs_state": self.signs.route_state(r),
+            # Food stops along it (cheap, good, truck parking) and the next meal's pick.
+            "food": self.food.option_summary(r, lt.truck.id),
         }
 
     def tick(self, dt: float) -> None:
@@ -876,6 +894,8 @@ class Store:
             for lt in self.trucks.values():
                 if lt.source != "gps" and lt.status in ("driving", "paused", "held") and lt.route is not None:
                     self.watch.observe_sim(lt, dt * self.sim_factor)
+                if lt.source != "gps" and lt.trip_id:
+                    self._food_stop(lt, lt.status == "paused")
                 if lt.source == "gps" or lt.status != "driving" or lt.route is None:
                     continue
                 speed = self._speed_at(lt)
@@ -1094,6 +1114,7 @@ class Store:
         if r is None:
             return out
         out["signs_ahead"] = [s.as_dict(km=d) for s, d in self.signs.unverified_on_route(r, lt.km)[:3]]
+        out["food_next"] = self.food.next_pick(lt)
         span = r.edge_at(lt.km)
         if span:
             out["road"] = EDGES[span[0]].road

@@ -5,6 +5,9 @@ name: Build road data
 # servers). The hosted server downloads one of them
 # while it builds (tools/get_roads.py), so the big files never have to be committed.
 #
+# It also builds food.json.gz, the places to eat along those roads (tools/build_food.py, for
+# app/food.py), from the same extracts; "only_food" rebuilds just that file.
+#
 # Run it from the Actions tab ("Run workflow") the first time and whenever the regions in
 # tools/fetch_osm.py change. It also refreshes itself on the 1st of every month.
 # Free for public repositories. By default the data comes from Geofabrik's daily India
@@ -26,6 +29,10 @@ on:
         description: "Ignore cached Overpass tiles and download everything again"
         type: boolean
         default: false
+      only_food:
+        description: "Only rebuild the food places (food.json.gz), keep the published roads"
+        type: boolean
+        default: false
   schedule:
     - cron: "17 2 1 * *"
 
@@ -43,6 +50,7 @@ jobs:
     env:
       REGIONS: ${{ inputs.regions || 'ncr,blr' }}
       SOURCE: ${{ inputs.source || 'geofabrik' }}
+      ONLY_FOOD: ${{ inputs.only_food && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -57,11 +65,11 @@ jobs:
           pip install osmium
 
       - name: Build roads from Geofabrik extracts
-        if: env.SOURCE == 'geofabrik'
+        if: env.SOURCE == 'geofabrik' && env.ONLY_FOOD != 'yes'
         run: python tools/osm_from_pbf.py --regions "$REGIONS"
 
       - name: Restore cached Overpass tiles
-        if: env.SOURCE == 'overpass' && !inputs.fresh
+        if: env.SOURCE == 'overpass' && !inputs.fresh && env.ONLY_FOOD != 'yes'
         uses: actions/cache/restore@v4
         with:
           path: tools/.osm_cache
@@ -70,22 +78,32 @@ jobs:
             osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-
 
       - name: Download roads from Overpass
-        if: env.SOURCE == 'overpass'
+        if: env.SOURCE == 'overpass' && env.ONLY_FOOD != 'yes'
         # The road graph code is pure Python: no packages needed.
         run: python tools/fetch_osm.py --regions "$REGIONS"
 
       - name: Save Overpass tiles for next time
-        if: always() && env.SOURCE == 'overpass'
+        if: always() && env.SOURCE == 'overpass' && env.ONLY_FOOD != 'yes'
         uses: actions/cache/save@v4
         with:
           path: tools/.osm_cache
           key: osm-tiles-${{ hashFiles('tools/fetch_osm.py') }}-${{ github.run_id }}
 
       - name: Make the light copy for small servers
+        if: env.ONLY_FOOD != 'yes'
         # Same roads, simpler shapes (5 m): fits Render's 512 MB free instance. See tools/slim_roads.py.
         run: python tools/slim_roads.py backend/data/roads.json.gz backend/data/roads-slim.json.gz
 
+      - name: Get the published roads (food only)
+        if: env.ONLY_FOOD == 'yes'
+        run: ROADS_URL=https://github.com/${GITHUB_REPOSITORY}/releases/download/road-data/roads.json.gz FOOD_URL=off python tools/get_roads.py --force
+
+      - name: Build the food places (restaurants, dhabas, truck parking)
+        # Food stops along the routes (app/food.py): from the same OpenStreetMap extracts, kept near the roads.
+        run: python tools/build_food.py --source ${{ env.SOURCE == 'overpass' && 'overpass' || 'pbf' }} --regions "$REGIONS" --roads backend/data/roads.json.gz
+
       - name: Check both files load
+        if: env.ONLY_FOOD != 'yes'
         run: |
           python - <<'EOF'
           import gzip, json, os
@@ -104,7 +122,8 @@ jobs:
             gh release create road-data --title "Road data (OpenStreetMap)" --latest=false \
               --notes "roads.json.gz for the hosted server, built by the 'Build road data' workflow. Road data (c) OpenStreetMap contributors, ODbL."
           fi
-          gh release upload road-data backend/data/roads.json.gz backend/data/roads-slim.json.gz --clobber
-          for f in roads.json.gz roads-slim.json.gz; do
+          if [ "$ONLY_FOOD" = "yes" ]; then files="food.json.gz"; else files="roads.json.gz roads-slim.json.gz food.json.gz"; fi
+          for f in $files; do gh release upload road-data "backend/data/$f" --clobber; done
+          for f in $files; do
             echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/download/road-data/$f" >> "$GITHUB_STEP_SUMMARY"
           done

@@ -29,6 +29,9 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_URL = "https://github.com/ramkirangaruda/voqalize/releases/download/road-data/roads-slim.json.gz"
 DEFAULT_OUT = os.path.join(ROOT, "backend", "data", "roads.json.gz")
+# The places to eat along those roads (app/food.py), built by the same workflow. Optional.
+FOOD_URL = "https://github.com/ramkirangaruda/voqalize/releases/download/road-data/food.json.gz"
+FOOD_OUT = os.path.join(ROOT, "backend", "data", "food.json.gz")
 
 
 def check(path: str) -> str:
@@ -41,7 +44,33 @@ def check(path: str) -> str:
     return f"{len(g['edges'])} road pieces, regions {meta.get('regions')}, fetched {meta.get('fetched')}"
 
 
-def download(url: str, out: str, tries: int = 4) -> str:
+def check_food(path: str) -> str:
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        d = json.load(f)
+    if not isinstance(d.get("places"), list):
+        raise ValueError("no places in the file")
+    return f"{len(d['places'])} places to eat, fetched {d.get('meta', {}).get('fetched')}"
+
+
+def get_food(force: bool) -> None:
+    """Best effort: the server runs without it (food suggestions then use driver-added places only)."""
+    url = os.environ.get("FOOD_URL") or FOOD_URL
+    if url.strip().lower() in ("none", "off", "0"):
+        return
+    if os.path.exists(FOOD_OUT) and not force:
+        try:
+            print(f"get_roads: {FOOD_OUT} already there ({check_food(FOOD_OUT)}); keeping it.")
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        summary = download(url, FOOD_OUT, check_fn=check_food, tries=2)
+        print(f"get_roads: saved {FOOD_OUT}: {summary}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"get_roads: no food places ({exc}); food suggestions will use driver-added places only.", file=sys.stderr)
+
+
+def download(url: str, out: str, tries: int = 4, check_fn=None) -> str:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     delay = 3
     for attempt in range(1, tries + 1):
@@ -53,7 +82,7 @@ def download(url: str, out: str, tries: int = 4) -> str:
             ) as f:
                 tmp = f.name
                 shutil.copyfileobj(resp, f)
-            summary = check(tmp)
+            summary = (check_fn or check)(tmp)
             os.chmod(tmp, 0o644)
             os.replace(tmp, out)
             return summary
@@ -75,6 +104,7 @@ def main() -> int:
     ap.add_argument("--force", action="store_true", help="download even if the file exists")
     args = ap.parse_args()
 
+    get_food(args.force)
     if args.url.strip().lower() in ("none", "off", "demo", "0"):
         print("get_roads: ROADS_URL is off; the server will use the demo roads.")
         return 0
