@@ -100,7 +100,9 @@ jobs:
 
       - name: Build the food places (restaurants, dhabas, truck parking)
         # Food stops along the routes (app/food.py): from the same OpenStreetMap extracts, kept near the roads.
-        run: python tools/build_food.py --source ${{ env.SOURCE == 'overpass' && 'overpass' || 'pbf' }} --regions "$REGIONS" --roads backend/data/roads.json.gz
+        run: |
+          pip install loguru  # app/food.py logs with it
+          python tools/build_food.py --source ${{ env.SOURCE == 'overpass' && 'overpass' || 'pbf' }} --regions "$REGIONS" --roads backend/data/roads.json.gz
 
       - name: Check both files load
         if: env.ONLY_FOOD != 'yes'

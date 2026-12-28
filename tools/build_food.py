@@ -36,6 +36,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "backend"))
 
+# app.geo loads the whole road network on import; this tool reads roads itself (--roads).
+os.environ["ROADS_FILE"] = "demo"
+
 import fetch_osm  # noqa: E402  (regions and the polite Overpass fetcher)
 from app import food  # noqa: E402
 
