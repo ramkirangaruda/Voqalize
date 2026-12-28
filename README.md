@@ -75,6 +75,15 @@ English, and gives what they say back to every other truck on the road.
   our map, so your route stays the same; is the sign there?"). The driver answers by voice
   ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
   confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
+- **Keeps diesel honest.** Before and after each trip the driver photographs (or films a few
+  seconds of) the fuel gauge; a free vision model suggests the level and the driver confirms it.
+  Refuels are logged with the pump bill, read from its photo. Before Start the route card shows
+  the trip's diesel and cost ("About 16 L (14–18) · ₹1,452 · climbs 49 m"), from the route's
+  roads, climb (free elevation data), load and the truck's mileage, learned from full tanks.
+  After the trip the owner is told when fuel does not add up: more used than the trip should take,
+  a tank that dropped while parked, a bill for more than the tank could hold or at a high rate,
+  the same photo or bill sent twice, odometer km no trip explains. Each alert shows the photos and
+  how sure we are. Details and accuracy limits: [docs/fuel.md](docs/fuel.md).
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -299,6 +308,9 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Truck movement on the demo | **Simulated** (sped up). The Android app and `tools/replay_gps.py` feed real or recorded GPS instead. |
 | Lane drift | **Simulated** signal. There is no camera or lane detection. |
 | Fleet history (last week's trips, km, warnings) | **Simulated**. Diesel is an estimate from assumed mileage per truck and ₹90 a litre. |
+| Fuel gauge and pump-bill reading from photos | **Real** with a free Gemini or Groq key, **not yet measured** on real truck dashboards (`tools/fuel_gauge_eval.py`). The driver always confirms the level. Without a key the level is set by hand and the photo is kept. |
+| Fuel checks (trip, full-to-full, parked drop, bills) | **Real** rules. A gauge photo is only good to about ±14 % of the tank between two readings, so gauge checks catch big losses; full tank to full tank is good to a few litres. The three fuel cases preloaded on the fleet page are **samples** (drawn gauges). |
+| Trip fuel and cost estimate | **Model with assumed numbers** (rated km/l, 70 % when empty, climb physics, idling, tolls per km), about ±12 % until a truck has three full-tank fills. Climb from free SRTM elevation tiles. Diesel price is set by the owner (no free live price feed). |
 | Truck dimensions, drivers and the T4 axle load | **Made up** for the demo. |
 | Place coordinates | **Approximate**: town or area centres, good enough to pick a road, not a loading dock. |
 | Hindi, Tamil and Kannada wording | Written by non-native speakers, **not yet reviewed**. The review sheet is in `docs/wording-review/`. |
@@ -327,6 +339,10 @@ backend/
   app/places.py     destination search: built-in list + Nominatim
   app/retrieval.py  search over the shared driver hazard reports
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
+  app/fuel.py       fuel: trip estimate, gauge and refuel log, the checks, owner alerts
+  app/fuelread.py   fuel photos: shrink, same-photo hash, camera time, free vision reading
+  app/elevation.py  climb along a route from free elevation tiles
+  app/fuel_api.py   /api/fuel/... (driver photos and refuels, fleet panel, settings)
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
   app/store.py      shared state, simulation, trips, fleet stats
   app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
@@ -336,11 +352,13 @@ backend/
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
 backend/data/       roads.json.gz (downloaded or built), local_rules.json (city truck hours)
 tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, load_roads_db),
-                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py
+                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py,
+                    fuel_gauge_eval.py
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
-                    fleet, alerts, agent (voice), base (which server); vendored MapLibre,
+                    fleet, fuel-driver / fuel-fleet (fuel panels), alerts, agent (voice), base
+                    (which server); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
 android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by

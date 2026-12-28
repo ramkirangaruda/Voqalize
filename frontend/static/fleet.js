@@ -132,6 +132,12 @@ function describe(e) {
       return `said a street-photo ${escapeHtml(SIGN_KIND[d.kind] || d.kind)} sign is not there`;
     case "sign_value":
       return `added the number on a confirmed sign: ${escapeHtml(String(d.value))}`;
+    case "fuel_gauge":
+      return `fuel gauge ${escapeHtml(d.level || "")}${d.photo ? " (photo)" : " (typed, no photo)"}`;
+    case "fuel_refuel":
+      return `refuelled ${escapeHtml(String(d.litres))} L`;
+    case "fuel_alert":
+      return `<b>fuel check:</b> ${escapeHtml(d.title || d.code)}`;
     default:
       return escapeHtml(e.kind);
   }

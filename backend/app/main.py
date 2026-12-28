@@ -46,7 +46,7 @@ from voqalize.sdk import SessionRejected, run_session, serve
 from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
-from . import llm, understand
+from . import fuel_api, llm, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
 from .retrieval import retrieve
@@ -156,6 +156,8 @@ async def fleet_page() -> FileResponse:
     return FileResponse(FRONTEND / "fleet.html")
 
 
+# Fuel photos, refuels, trip fuel estimates and owner alerts (app/fuel.py).
+app.include_router(fuel_api.bind(store))
 app.mount("/static", StaticFiles(directory=FRONTEND / "static"), name="static")
 
 
@@ -715,6 +717,7 @@ async def healthz() -> dict:
         "database": store.db.kind,
         "live": live.kind,
         "sign_check": "on" if store.signs.enabled else "off",
+        "fuel_photo_reader": "on" if llm.vision_enabled() else "off",
     }
 
 
