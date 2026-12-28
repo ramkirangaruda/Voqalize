@@ -444,7 +444,7 @@ function renderFood() {
         .slice(0, 4)
         .map((v) => `<div class="small fstop" data-lat="${v.lat}" data-lng="${v.lng}">🍛 <b>${escapeHtml(v.name)}</b> · ${v.km} km · ${escapeHtml(foodFacts(v))}</div>`)
         .join("");
-      return `<div class="ftruck"><div><span class="dot" style="background:${TRUCK_COLORS[tid]}"></span><b>${tid}</b> ${escapeHtml(t.driver)} <span class="muted small">· ${escapeHtml(t.status)} · eats ${escapeHtml(t.diet === "veg" ? "veg" : t.diet === "nonveg" ? "non-veg" : "anything")} · ${t.good} good stops</span></div>${meal}${list}</div>`;
+      return `<div class="ftruck"><div><span class="dot" style="background:${TRUCK_COLORS[tid]}"></span><b>${tid}</b> ${escapeHtml(t.driver)} <span class="muted small">· ${escapeHtml(t.status)} · eats ${escapeHtml(t.diet === "veg" ? "veg" : t.diet === "nonveg" ? "non-veg" : "anything")} · ${t.good} good ${t.good === 1 ? "stop" : "stops"}</span></div>${meal}${list}</div>`;
     })
     .join("");
   $("foodVisits").innerHTML = foodData.visits.length
