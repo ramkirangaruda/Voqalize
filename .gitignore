@@ -10,3 +10,5 @@ backend/data/places_cache.json
 backend/tests/.places_cache.json
 android-app/node_modules/
 android-app/www/
+dump.rdb
+backend/data/roads.json.gz
