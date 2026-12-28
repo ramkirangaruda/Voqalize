@@ -85,3 +85,31 @@ class FleetFocus(Action, name="fleet_focus"):
 def action_json(a: Action) -> dict:
     """The same ``{command, payload}`` shape Voqalize puts on the wire."""
     return {"command": type(a).__voqal_action__, "payload": a.model_dump(by_alias=True, mode="json")}
+
+
+class PlayMusic(Action, name="play_music"):
+    """Open a station in the driver's own music app (app/music.py). ``autoplay`` is set when
+    the driver asked by voice: the phone app then asks the music app to play the search at
+    once. ``choices`` (other picks) are sent only while the truck is stopped."""
+
+    station: str
+    title: str
+    query: str
+    reason: str = ""
+    provider: str = "youtube_music"
+    links: dict[str, str] = {}
+    autoplay: bool = False
+    moving: bool = False
+    choices: list[dict] = []
+
+
+class MusicControl(Action, name="music_control"):
+    """pause | resume | next_song: sent to whatever music app is playing (media keys)."""
+
+    op: str
+
+
+class MusicPrefs(Action, name="music_prefs"):
+    """The driver's music taste changed; the page refreshes its music panel."""
+
+    prefs: dict

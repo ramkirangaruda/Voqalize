@@ -325,3 +325,25 @@ body.real-gps label[title^="Simulated"], body.real-gps [data-drift] { display: n
 .tag.unverified { background: #ece9f6; color: #3b2f6b; border: 1px dashed #6b5ca5; }
 .night .hz.unverified, .night .hzlbl.unverified, .night .tag.unverified { background: #2a2640; color: #d7cff7; }
 .night .ahead .item.unverified { border-color: #9d8fd6; }
+
+/* ── music (static/music.js) ───────────────────────────────────── */
+.mu-body { overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.mu-note { background: var(--card-2); border-radius: 12px; padding: 10px 12px; font-size: 14px; color: var(--ink-2); }
+.mu-pick { border: 1px solid var(--edge); border-radius: 14px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.mu-pick.first { border-color: var(--blue); }
+.mu-head b { display: block; font-size: 17px; }
+.mu-head small { color: var(--ink-2); font-size: 13px; }
+.mu-row { display: flex; gap: 8px; align-items: center; }
+.drv .btn.mu-play { flex: 1; font-size: 17px; padding: 12px 16px; text-align: left; }
+.drv .btn.mu-play small { opacity: 0.85; font-size: 13px; margin-left: 4px; }
+.mu-pick.first .btn.mu-play { padding: 16px; font-size: 19px; }
+.drv .round.sm.on { background: var(--blue); color: #fff; }
+.mu-apps .linkbtn { background: none; border: 0; color: var(--blue); padding: 2px; font-size: 13px; }
+.drv .btn.mu-more { align-self: center; }
+.mu-prefs { border-top: 1px solid var(--edge); padding-top: 10px; display: flex; flex-direction: column; gap: 6px; }
+.mu-label { font-size: 13px; color: var(--ink-2); margin-top: 4px; }
+.mu-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.mu-chip { background: var(--card-2); color: var(--ink); border: 1px solid var(--edge); border-radius: 16px; padding: 6px 12px; font-size: 14px; }
+.mu-chip.on { background: var(--blue); border-color: var(--blue); color: #fff; }
+.mu-say { display: flex; gap: 6px; margin-top: 6px; }
+.mu-say input { flex: 1; min-width: 0; border: 1px solid var(--edge); border-radius: 12px; padding: 10px; background: var(--card-2); color: var(--ink); font-size: 14px; }
