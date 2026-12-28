@@ -46,7 +46,7 @@ from voqalize.sdk import SessionRejected, run_session, serve
 from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
-from . import llm, understand
+from . import chalan_api, llm, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
 from .retrieval import retrieve
@@ -123,6 +123,8 @@ app.add_middleware(
 # Free hosts meter bandwidth (Render: 5 GB a month), so this matters. Server-sent events
 # (text/event-stream) are never compressed, so alert push is not delayed.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+# Traffic chalans and driver shifts (app/chalans.py): /api/chalans..., /api/drivers.
+app.include_router(chalan_api.make_router(store))
 
 
 @app.middleware("http")
