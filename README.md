@@ -312,26 +312,39 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 
 ```
 backend/
-  app/geo.py        road graph, trucks, restriction rules
-  app/roadnet.py    OpenStreetMap graph builder, nearest road, A* truck router, city rules
-  app/places.py     destination search: built-in list + Nominatim
-  app/store.py      shared state, SQLite, simulation, fleet stats
-  app/lang.py       language detection, number parsing and number words
+  app/main.py       FastAPI: pages, API, /brain, Cortex, sessions.connect
+  app/brain.py      the Voqalize Brain
+  app/actions.py    Voqalize Action classes (the page contract)
   app/copilot.py    the conversation: intents, the safety gate, replies, screen actions
   app/understand.py free speech: the language model picks the tool, rules as the floor
   app/llm.py        free model providers (Gemini, Groq, ...), quotas, fallback
   app/hearing.py    noise and echo lines, misheard-word repair
-  app/actions.py    Voqalize Action classes (the page contract)
-  app/brain.py      the Voqalize Brain
-  app/main.py       FastAPI: pages, API, /brain, Cortex, sessions.connect
+  app/lang.py       language detection, number parsing and number words
+  app/geo.py        road graph, trucks, restriction rules
+  app/roadnet.py    OpenStreetMap graph builder, nearest road, A* truck router, city rules
+  app/guidance.py   turn-by-turn steps for a route
+  app/livegps.py    phone GPS fixes -> position on route, off-route detection
+  app/places.py     destination search: built-in list + Nominatim
+  app/retrieval.py  search over the shared driver hazard reports
+  app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
+  app/mvt.py        small Mapbox Vector Tile reader used by signs.py
+  app/store.py      shared state, simulation, trips, fleet stats
+  app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
+  app/live.py       live state (truck positions, alert queue, trips): Redis or in memory
+  app/keepawake.py  self-ping so a free host does not sleep
+  migrations/       numbered SQL migrations (*.pg.sql run on PostgreSQL only)
   tests/            co-pilot tests and wire tests with the SDK's VoqalizeDriver
-tools/fetch_osm.py  downloads and caches the road data
-tools/noisy_eval.py synthetic noisy-speech benchmark (rules only, or with the model)
-backend/data/       roads.json.gz (you build it), local_rules.json (city truck hours)
+backend/data/       roads.json.gz (downloaded or built), local_rules.json (city truck hours)
+tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, load_roads_db),
+                    smoke_test.py, replay_gps.py, noisy_eval.py, mapillary_coverage.py
 frontend/
   index.html, driver.html, fleet.html
-  static/           page scripts, styles, vendored Leaflet and the voice bundle
+  static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
+                    fleet, alerts, agent (voice), base (which server); vendored MapLibre,
+                    Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
+android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by
+                    the "Android APK" workflow
 ```
 
 ## Tests
