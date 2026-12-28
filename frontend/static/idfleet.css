@@ -1,0 +1,28 @@
+/* Driver photo checks on the fleet desk (idfleet.js). */
+.idf h3 { margin: 14px 0 8px; }
+.idf-note { background: #fff4e0; border: 1px solid #f0c36d; color: #6b4300; border-radius: 8px; padding: 6px 10px; margin: 4px 0; font-size: 13px; }
+.idf-list, .idf-trucks { display: flex; flex-direction: column; gap: 8px; }
+.idf-alert, .idf-truck { display: flex; gap: 12px; background: #fff; color: #111; border: 1px solid #e3e7ee; border-radius: 12px; padding: 10px; }
+.idf-alert { border: 1.5px solid #e8a33d; background: #fffaf2; }
+.idf-photos { display: flex; gap: 8px; flex: none; }
+.idf-photos figure { margin: 0; text-align: center; }
+.idf-photos img, .idf-photos .idf-nophoto { width: 96px; height: 120px; object-fit: cover; border-radius: 8px; background: #eef1f5; display: block; }
+.idf-photos figcaption { font-size: 11px; color: #5b6270; margin-top: 3px; max-width: 96px; }
+.idf-thumb img, .idf-thumb .idf-nophoto { width: 44px; height: 54px; object-fit: cover; border-radius: 6px; background: #eef1f5; display: block; }
+.idf-nophoto { display: grid; place-items: center; color: #5b6270; font-size: 11px; text-align: center; background: #eef1f5; border-radius: 8px; width: 96px; height: 120px; }
+.idf-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.idf-body .acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.idf-body .acts .btn { padding: 6px 10px; font-size: 13px; }
+.idf .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; }
+.idf-tag { display: inline-block; font-size: 11px; font-weight: 800; border-radius: 5px; padding: 1px 6px; margin-left: 4px; color: #fff; }
+.idf-tag.good { background: #13802a; }
+.idf-tag.warn { background: #a66a00; }
+.idf-tag.bad { background: #b3261e; }
+.idf-recent { font-size: 13px; padding: 3px 0; }
+.flt .top .idf-cnt { background: #b3261e; }
+@media (max-width: 700px) { .idf-alert { flex-direction: column; } }
+.idf .btn { background: #eef1f5; color: #111; border-color: #d5dae2; }
+.idf .btn.primary { background: #1a73e8; border-color: #1a73e8; color: #fff; }
+.idf .btn.danger { color: #b3261e; border-color: #e6b3ae; }
+.idf .idf-thumb .idf-nophoto { width: 44px; height: 54px; }
+.card.drawer.idf { max-height: 75vh; }

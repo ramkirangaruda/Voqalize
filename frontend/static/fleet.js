@@ -138,6 +138,11 @@ function describe(e) {
       return `refuelled ${escapeHtml(String(d.litres))} L`;
     case "fuel_alert":
       return `<b>fuel check:</b> ${escapeHtml(d.title || d.code)}`;
+    case "id_check":
+    case "id_review":
+    case "id_consent":
+    case "id_enrol":
+      return `🪪 ${escapeHtml(d.text || e.kind)}`;
     default:
       return escapeHtml(e.kind);
   }

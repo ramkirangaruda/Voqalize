@@ -35,7 +35,11 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements*.txt
       - run: pip install -r requirements-dev.txt
+      - name: Face models for the photo-check tests
+        run: python ../tools/get_face_models.py && test -f data/models/face_detection_yunet_2023mar.onnx
       - name: Tests on SQLite
+        env:
+          FACE_MODELS_REQUIRED: "1"
         run: python -m pytest -q
       - name: Tests on PostgreSQL + PostGIS and Redis
         env:

@@ -16,6 +16,9 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
 - ``MAPILLARY_TOKEN``: a free Mapillary client token (``MLY|...``). Turns on the street-photo
   sign check (app/signs.py). Without it that check is off and nothing else changes.
   ``SIGN_CHECK=0`` turns it off even with a token.
+- ``FACE_PHOTO_KEY``: encrypts driver photo-check photos at rest (app/identity.py). ``FLEET_KEY``:
+  when set, the fleet desk's photo-check endpoints need it (header ``X-Fleet-Key``).
+  ``FACE_CHECKS=0`` turns photo checks off; ``FACE_ENGINE=process|inline|off`` (app/faces.py).
 """
 
 from __future__ import annotations
@@ -49,6 +52,8 @@ from .actions import action_json
 from . import chalan_api, fuel_api, llm, owner_api, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
+from .identity import IdentityCheck
+from .identity_api import make_router as identity_router
 from .retrieval import retrieve
 from .store import Store
 
@@ -64,6 +69,8 @@ _chats: dict[str, tuple[CoPilot, float]] = {}
 # ─── alert delivery: push to the page, and measure how long it takes ────────
 live = livemod.connect()  # Redis when REDIS_URL is set, else this process's memory
 store.attach_live(live)
+# Driver photo checks: random selfies compared with the assigned driver's enrolment photo.
+identity = IdentityCheck(store)
 # One record per alert the page acted on: where each millisecond went.
 _alert_metrics: collections.deque = collections.deque(maxlen=500)
 
@@ -75,6 +82,16 @@ async def _sim_loop() -> None:
         now = time.monotonic()
         store.tick(now - last)
         last = now
+
+
+async def _identity_loop() -> None:
+    """Plans, starts and expires photo checks even when no page is open (the polls do it too)."""
+    while True:
+        await asyncio.sleep(20)
+        try:
+            await asyncio.to_thread(identity.tick)
+        except Exception:
+            logger.exception("identity: tick failed")
 
 
 async def _cortex() -> None:
@@ -94,7 +111,7 @@ async def _cortex() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     live.bind_loop(asyncio.get_running_loop())
-    tasks = [asyncio.create_task(_sim_loop())]
+    tasks = [asyncio.create_task(_sim_loop()), asyncio.create_task(_identity_loop())]
     store.signs.start()  # a background thread; returns at once (and does nothing without a token)
     store.watch.start()  # looks up places near stops (OpenStreetMap), in a background thread
     if os.environ.get("VOQALIZE_CORTEX_URL") and os.environ.get("VOQALIZE_AGENT_SECRET"):
@@ -105,6 +122,7 @@ async def lifespan(_app: FastAPI):
     store.flush()  # GPS history still in the buffer
     store.signs.stop()
     store.watch.stop()
+    identity.faces.close()
     for t in tasks:
         t.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -114,6 +132,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Highway Saathi", lifespan=lifespan)
 # Stops near bars and liquor shops, advice the driver did not follow: the owner's alerts.
 app.include_router(owner_api.setup(store, live))
+app.include_router(identity_router(identity))
 
 # The Android app serves its pages from https://localhost inside the WebView and calls this
 # server from there, so those origins must be allowed. Nothing else is.
@@ -724,6 +743,7 @@ async def healthz() -> dict:
         "live": live.kind,
         "sign_check": "on" if store.signs.enabled else "off",
         "fuel_photo_reader": "on" if llm.vision_enabled() else "off",
+        "photo_checks": "on" if identity.enabled else "off",
     }
 
 
