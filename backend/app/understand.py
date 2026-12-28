@@ -40,7 +40,7 @@ LANG_WORDS = {"en": "English", "hi": "Hindi in Devanagari script", "ta": "Tamil 
 
 # Tools the model may call without arguments when it is unsure ("best guess").
 NO_ARG_TOOLS = {"start_trip", "whats_ahead", "how_far", "reroute", "pause", "resume", "reported_hazards", "help",
-                "summary", "warnings", "fuel", "distance", "driver_reports", "where_trucks", "show_all"}
+                "summary", "warnings", "fuel", "distance", "driver_reports", "where_trucks", "show_all", "food_stops"}
 
 _COMMON = {
     "confidence": {"type": "number", "description": "0 to 1: how sure you are the speaker meant exactly this."},
@@ -116,6 +116,24 @@ DRIVER_TOOLS = [
           {"op": {"type": "string", "enum": ["pause", "resume", "next_song", "other", "like", "dislike"]}}, ["op"]),
 ]
 
+# Food stops along the route (app/food.py, app/foodtalk.py).
+FOOD_TOOLS = [
+    _tool("food_stops", "Where to eat on the way: a good cheap dhaba, a lunch, dinner, breakfast or tea stop, 'bhookh lagi hai'.",
+          {"meal": {"type": "string", "enum": ["breakfast", "lunch", "dinner", "break", "any"]},
+           "diet": {"type": "string", "enum": ["veg", "nonveg", "any"], "description": "only if this question asks for veg or non-veg"}}),
+    _tool("rate_food", "The driver says how a place to eat was (the one just stopped at, or the one here): stars, meal price, parking.",
+          {"stars": {"type": ["integer", "null"], "description": "1-5, ONLY if said or clearly meant (accha = 4, bahut badhiya = 5, theek = 3, bekar = 2)"},
+           "price_inr": {"type": ["integer", "null"], "description": "meal or thali price in rupees, ONLY if said"},
+           "parking": {"type": ["boolean", "null"], "description": "true if trucks can park there, false if not, null if not said"},
+           "veg_only": {"type": ["boolean", "null"]}}),
+    _tool("skip_food_rating", "After 'how was the food?': the driver doesn't want to rate now, or didn't eat there."),
+    _tool("add_food_place", "The driver is telling you about a good place to eat right here (not asking).",
+          {"name": {"type": "string", "description": "the place's name if said, in Latin letters"},
+           "stars": {"type": ["integer", "null"]}, "price_inr": {"type": ["integer", "null"]}}),
+    _tool("food_preference", "The driver says what they eat: vegetarian, non-veg, or anything.",
+          {"diet": {"type": "string", "enum": ["veg", "nonveg", "any"]}}, ["diet"]),
+]
+
 MANAGER_TOOLS = [
     _tool("summary", "Today's or this week's fleet summary."),
     _tool("warnings", "Which trucks had warnings or violations."),
@@ -150,10 +168,11 @@ Work out what the speaker most likely meant and call the co-pilot's tool for it.
 
 # With the street-photo sign check (app/signs.py) in the build, the manager can ask about it.
 SIGN_TOOLS = [_tool("unverified_signs", "Unverified traffic signs seen in street photos on the trucks' routes.")] if hasattr(CoPilot, "_signs_summary") else []
+MANAGER_FOOD_TOOLS = [_tool("food_stops_fleet", "Where the drivers stopped to eat, and the next meal stops on their routes.")]
 
 
 def tools_for(role: str) -> list[dict]:
-    return (MANAGER_TOOLS + SIGN_TOOLS if role == "manager" else DRIVER_TOOLS) + SHARED_TOOLS
+    return (MANAGER_TOOLS + SIGN_TOOLS + MANAGER_FOOD_TOOLS if role == "manager" else DRIVER_TOOLS + FOOD_TOOLS) + SHARED_TOOLS
 
 
 def context(cp: CoPilot, text: str, heard_lang: str) -> str:
@@ -191,6 +210,9 @@ def waiting_for(cp: CoPilot) -> str:
         if cp.pending.get("value") is None and kind in ("low_clearance", "weight_limit"):
             return "the height in metres" if kind == "low_clearance" else "the weight limit in tonnes"
         return f"yes or no to saving a {kind.replace('_', ' ')} report"
+    food = cp.foodtalk.waiting_for() if getattr(cp, "foodtalk", None) else None
+    if food:
+        return food
     if getattr(cp, "_sign_question_open", None) and cp._sign_question_open():
         q = cp.last_sign
         if q.get("await_value"):
@@ -221,6 +243,11 @@ def to_intents(cp: CoPilot, calls: list[tuple[str, dict]], text: str = "") -> li
             # The open question is the street-photo sign one: hand the answer to its own code.
             said = {"yes": "yes", "no": "no sign"}.get(it.name) or f"yes {it.args.get('value')}"
             it = Intent("sign_answer", {"text": said}, it.confidence, "model", heard)
+        if (it.name == "report_value" and not cp.pending and getattr(cp, "foodtalk", None) and cp.foodtalk.question_open()):
+            # The open question is "how was the food?": a small number is stars, a big one the price.
+            v = it.args.get("value") or 0
+            it = Intent("food_rate", {"stars": int(v) if 1 <= v <= 5 else None, "price": int(v) if v > 5 else None,
+                                      "parking": None, "veg_only": None, "text": text}, it.confidence, "model", heard)
         out.append(it)
     return out or [Intent("unknown", {}, 0.0, "model")]
 
@@ -275,6 +302,26 @@ def _one(cp: CoPilot, name: str, a: dict, conf: float, allowed: set[str]) -> Int
         return Intent("music_control", {"op": op}, conf) if op in ("pause", "resume", "next_song", "other", "like", "dislike") else Intent("clarify", {}, 0.0)
     if name == "unverified_signs":
         return Intent("signs_summary", {}, conf)
+    if name == "food_stops_fleet":
+        return Intent("food_summary", {}, conf)
+    if name == "food_stops":
+        meal = a.get("meal") if a.get("meal") in ("breakfast", "lunch", "dinner", "break") else None
+        return Intent("food_stops", {"meal": meal, "diet": a.get("diet") if a.get("diet") in ("veg", "nonveg") else None}, conf)
+    if name == "skip_food_rating":
+        return Intent("food_rate_skip", {}, conf)
+    if name == "food_preference":
+        return Intent("food_pref", {"diet": a.get("diet")}, conf) if a.get("diet") in ("veg", "nonveg", "any") else Intent("clarify", {}, 0.0)
+    if name in ("rate_food", "add_food_place"):
+        stars = a.get("stars")
+        stars = int(stars) if isinstance(stars, (int, float)) and 1 <= stars <= 5 else None
+        price = a.get("price_inr")
+        price = int(price) if isinstance(price, (int, float)) and 10 <= price <= 1500 else None
+        parking = a.get("parking") if isinstance(a.get("parking"), bool) else None
+        veg = True if a.get("veg_only") is True else None
+        args = {"stars": stars, "price": price, "parking": parking, "veg_only": veg, "text": ""}
+        if name == "add_food_place":
+            return Intent("food_add", {**args, "name": str(a.get("name") or "").strip()[:60]}, conf)
+        return Intent("food_rate", args, conf)
     if name == "truck_detail":
         return Intent("truck_detail", {"truck": a.get("truck")}, conf) if a.get("truck") in TRUCKS else Intent("clarify", {}, 0.0)
     return Intent(name, {}, conf)

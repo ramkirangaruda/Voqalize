@@ -100,3 +100,11 @@ body.flt { overflow: hidden; }
 #signsPanel .btn.primary { background: #1a73e8; color: #fff; border-color: #1a73e8; }
 #signsPanel .btn:disabled { opacity: .6; }
 .sgn input, .decided input { background: #fff; color: #111; }
+
+/* food stops panel */
+#foodPanel { max-height: 62vh; }
+#foodPanel h3 { margin: 12px 0 6px; font-size: 14px; }
+.ftruck { padding: 8px 0; border-bottom: 1px solid rgba(127, 127, 127, 0.2); display: flex; flex-direction: column; gap: 4px; }
+.fmeal { background: #fff4e5; color: #5a2d00; border-radius: 8px; padding: 6px 8px; font-size: 13px; }
+.fstop { cursor: pointer; padding: 2px 0; }
+.fstop:hover { text-decoration: underline; }

@@ -42,6 +42,7 @@ from .actions import (
 )
 from . import advice as advice_mod
 from . import music, places
+from .foodtalk import FOOD_WORDS, FoodTalk
 from .geo import NODES, TRUCKS, Restriction
 from .lang import LANG_NAME, SUPPORTED, detect, num, parse_number
 from .retrieval import retrieve
@@ -416,6 +417,8 @@ class CoPilot:
         self.last_approach: str | None = None
         # The unverified street-photo sign we last asked about: {"id", "kind", "ts", "await_value"}.
         self.last_sign: dict | None = None
+        # Food stops: "where to eat?", the meal suggestion, rating a stop (app/foodtalk.py).
+        self.foodtalk = FoodTalk(self)
         self.clock = time.monotonic
         # A "did you mean ...?" question waiting for yes or no: {"intent": Intent, "at": t}.
         self.awaiting: dict | None = None
@@ -583,7 +586,7 @@ class CoPilot:
         n = len(text.split())
         sure = 0.9 if n <= 3 else 0.85
         self._expire()
-        if self.awaiting or self.pending:
+        if self.awaiting or self.pending or self.foodtalk.pending_open():
             if _has(text, W["no"]):
                 return Intent("no", {}, sure)
             if self.pending and self.pending.get("value") is None and self.pending["kind"] in ("low_clearance", "weight_limit"):
@@ -610,6 +613,9 @@ class CoPilot:
                 return Intent("destination_unknown", {"phrase": phrase}, 0.8)
         kind = self._hazard_kind(text)
         is_question = _has(text, QUESTION_WORDS)
+        food = self.foodtalk.classify(text, is_question, kind)
+        if food is not None:
+            return food
         if self.last_approach and _has(text, STILL_THERE):
             return Intent("hazard_still_there", {}, 0.85)
         if self.last_approach and _has(text, GONE):
@@ -690,6 +696,10 @@ class CoPilot:
 
     def _answer(self, yes: bool) -> Reply:
         L = self.lang
+        if not self.awaiting and not self.pending:
+            food = self.foodtalk.answer(yes)
+            if food is not None:
+                return food
         if self.awaiting:
             waiting, self.awaiting = self.awaiting["intent"], None
             if not yes:
@@ -765,6 +775,8 @@ class CoPilot:
             return _t(L, "Should I put on some music?", "गाने लगा दूँ?", "பாட்டு போடட்டுமா?", "ಹಾಡು ಹಾಕಲೇ?")
         if it.name == "music_control":
             return _t(L, "Is that about the music?", "गाने के बारे में कह रहे हैं?", "பாட்டைப் பத்தி சொல்றீங்களா?", "ಹಾಡಿನ ಬಗ್ಗೆ ಹೇಳುತ್ತಿದ್ದೀರಾ?")
+        if it.name == "food_stops":
+            return _t(L, "Do you want places to eat on the way?", "रास्ते में खाने की जगहें बताऊँ?", "வழியில் சாப்பிடும் இடங்களைச் சொல்லட்டுமா?", "ದಾರಿಯಲ್ಲಿ ಊಟದ ಸ್ಥಳಗಳನ್ನು ಹೇಳಲೇ?")
         if it.name == "smalltalk" and a.get("kind") == "whereami":
             return _t(L, "Do you want to know where you are?", "आप कहाँ हैं, बताऊँ?", "நீங்க எங்க இருக்கீங்கன்னு சொல்லட்டுமா?", "ನೀವು ಎಲ್ಲಿದ್ದೀರಿ ಎಂದು ಹೇಳಲೇ?")
         return None
@@ -810,6 +822,10 @@ class CoPilot:
             return self._set_destination(found)
         if n == "destination_unknown":
             return self._dest_unknown(str(a.get("phrase", "")))
+        if n.startswith("food_"):
+            food = self.foodtalk.execute(it)
+            if food is not None:
+                return food
         if n == "sign_answer":
             if not self._sign_question_open():
                 return self._fallback()
@@ -1373,7 +1389,7 @@ class CoPilot:
                 f"सफ़र शुरू। {dest} {num(round(km), L)} किलोमीटर है, {via} से, लगभग {num(mins, L)} मिनट।",
                 f"பயணம் தொடங்கியது. {dest} {num(round(km), L)} கிலோமீட்டர், {via} வழியாக, சுமார் {num(mins, L)} நிமிடம்.", f"ಪ್ರಯಾಣ ಪ್ರಾರಂಭವಾಯಿತು. {dest} {via} ಮೂಲಕ {num(round(km), L)} ಕಿಲೋಮೀಟರ್, ಸುಮಾರು {num(mins, L)} ನಿಮಿಷ.",
             )
-        return Reply(text + self._zone_note(L, lt.route) + self._signs_on_trip(L, lt.route), L, actions, "start")
+        return Reply(text + self._zone_note(L, lt.route) + self._signs_on_trip(L, lt.route) + self.foodtalk.trip_line(lt.route), L, actions, "start")
 
     def _signs_on_trip(self, L: str, route) -> str:
         n = len(self.store.signs.unverified_on_route(route))
@@ -1714,6 +1730,10 @@ class CoPilot:
                 return self._sign_alert(alert.restriction_id)
             if alert.type == "advice" and alert.restriction_id:
                 return self._advice_alert(alert.restriction_id)
+            if alert.type in ("food", "food_near") and alert.restriction_id:
+                return self.foodtalk.alert(alert.restriction_id, near=alert.type == "food_near")
+            if alert.type == "food_rate" and alert.restriction_id:
+                return self.foodtalk.ask_rating(alert.restriction_id)
             if alert.type == "arrived":
                 return Reply(
                     _t(L, f"We've reached {self._dest_name(L)}. Trip complete. Drive safe.", f"{self._dest_name(L)} पहुँच गए। सफ़र पूरा हुआ।", f"{self._dest_name(L)} வந்துவிட்டோம். பயணம் முடிந்தது.", f"{self._dest_name(L)} ತಲುಪಿದ್ದೇವೆ. ಪ್ರಯಾಣ ಮುಗಿಯಿತು. ಸುರಕ್ಷಿತವಾಗಿರಿ."),
@@ -1761,6 +1781,8 @@ class CoPilot:
             return Intent("stops_summary", {}, 0.85)
         if _has(text, ["unverified", "sign", "signs", "street photo", "बोर्ड", "साइन", "अपुष्ट", "பலகை", "ಫಲಕ", "ಬೋರ್ಡ್"]):
             return Intent("signs_summary", {}, 0.85)
+        if _has(text, FOOD_WORDS) or _has(text, ["food stop", "food stops", "ate", "stopped to eat", "खाया", "சாப்பிட்டார்", "ಊಟ ಮಾಡಿದ"]):
+            return Intent("food_summary", {}, 0.85)
         for name, words in (("warnings", W["warnings"]), ("driver_reports", W["reports"]), ("fuel", W["fuel"]),
                             ("where_trucks", W["where"]), ("distance", W["distance"])):
             if _has(text, words):
@@ -1787,6 +1809,8 @@ class CoPilot:
             return self._signs_summary()
         if n == "stops_summary":
             return self._stops_summary()
+        if n == "food_summary":
+            return self._food_summary()
         if n == "warnings":
             return self._warnings(stats)
         if n == "driver_reports":
@@ -1858,6 +1882,35 @@ class CoPilot:
                f"ಲಾರಿಗಳ ದಾರಿಗಳಲ್ಲಿ ರಸ್ತೆ ಫೋಟೋಗಳಿಂದ {num(total, L)} ಖಚಿತವಾಗದ ಫಲಕಗಳು, {worst} ದಾರಿಯಲ್ಲಿ {num(per[worst], L)}. ಅವನ್ನು ರಸ್ತೆ ಫೋಟೋ ಫಲಕಗಳ ವಿಭಾಗದಲ್ಲಿ ಪರಿಶೀಲಿಸಿ."),
             L, [FleetFocus(truck_id=worst)], "signs",
         )
+
+    def _food_summary(self) -> Reply:
+        """Fleet desk: where the drivers stopped to eat, and the next meal stops on their routes."""
+        L = self.lang
+        food = self.store.food
+        visits = food.visits(limit=10)
+        picks = {}
+        with self.store.lock:
+            for tid, lt in self.store.trucks.items():
+                if lt.status in ("driving", "paused", "held"):
+                    p = food.next_pick(lt)
+                    if p:
+                        picks[tid] = p
+        bits = []
+        if visits:
+            v = visits[0]
+            mins = num(round(v["minutes"]), L)
+            bits.append(_t(L, f"Last food stop: {v['truck_id']} at {v['name']}, {round(v['minutes'])} minutes.",
+                           f"आख़िरी खाने का स्टॉप: {v['truck_id']}, {v['name']} पर, {mins} मिनट।",
+                           f"கடைசி உணவு நிறுத்தம்: {v['truck_id']}, {v['name']}ல், {mins} நிமிடம்.",
+                           f"ಕೊನೆಯ ಊಟದ ನಿಲುಗಡೆ: {v['truck_id']}, {v['name']}ನಲ್ಲಿ, {mins} ನಿಮಿಷ."))
+        for tid, p in list(picks.items())[:2]:
+            km = num(round(p["km"]), L)
+            bits.append(_t(L, f"{tid}'s next meal stop: {p['name']} in {round(p['km'])} km.", f"{tid} का अगला खाने का स्टॉप: {p['name']}, {km} किलोमीटर पर।",
+                           f"{tid} அடுத்த உணவு நிறுத்தம்: {p['name']}, {km} கிலோமீட்டரில்.", f"{tid} ಮುಂದಿನ ಊಟದ ನಿಲುಗಡೆ: {p['name']}, {km} ಕಿಲೋಮೀಟರ್‌ನಲ್ಲಿ."))
+        if not bits:
+            bits.append(_t(L, "No food stops yet. The food panel shows the places on each truck's route.", "अभी तक कोई खाने का स्टॉप नहीं। फ़ूड पैनल में हर ट्रक के रास्ते की जगहें हैं।",
+                           "இதுவரை உணவு நிறுத்தம் இல்லை. உணவு பகுதியில் ஒவ்வொரு லாரியின் வழியிலுள்ள இடங்கள் உள்ளன.", "ಇನ್ನೂ ಊಟದ ನಿಲುಗಡೆ ಇಲ್ಲ. ಫುಡ್ ಪ್ಯಾನೆಲ್‌ನಲ್ಲಿ ಪ್ರತಿ ಲಾರಿಯ ದಾರಿಯ ಸ್ಥಳಗಳಿವೆ."))
+        return Reply(" ".join(bits), L, [], "food_summary")
 
     def _summary(self, s: dict) -> Reply:
         L = self.lang

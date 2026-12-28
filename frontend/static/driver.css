@@ -216,7 +216,7 @@ body.drv.night {
 .ahead .item .mini { border: 1px solid var(--edge); background: var(--card); border-radius: 999px; padding: 3px 9px; font-size: 12px; }
 .ahead .none { color: var(--ink-2); font-size: 14px; }
 .zonenote:not(:empty) { margin-top: 8px; background: #fef7e0; color: #7a4f01; border-radius: 12px; padding: 8px 10px; font-size: 13px; }
-.nv-actions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+.nv-actions { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-top: 12px; }
 .tile { border: 0; background: var(--card-2); border-radius: 14px; padding: 10px 4px; display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 13px; font-weight: 600; }
 .tile svg { color: var(--blue); }
 .tile.danger svg { color: #d93025; }
@@ -347,3 +347,41 @@ body.real-gps label[title^="Simulated"], body.real-gps [data-drift] { display: n
 .mu-chip.on { background: var(--blue); border-color: var(--blue); color: #fff; }
 .mu-say { display: flex; gap: 6px; margin-top: 6px; }
 .mu-say input { flex: 1; min-width: 0; border: 1px solid var(--edge); border-radius: 12px; padding: 10px; background: var(--card-2); color: var(--ink); font-size: 14px; }
+/* ── food stops (foodui.js) ─────────────────────────────────────────────── */
+.fab.food span { font-size: 22px; line-height: 1; }
+.tile .tileemoji { font-size: 20px; line-height: 1; height: 24px; }
+.tag.food { background: #fff4e5; color: #8a4b00; }
+.night .tag.food { background: #3d2c15; color: #ffcf8a; }
+.ahead .item.food { background: #fff7ec; cursor: pointer; }
+.night .ahead .item.food { background: #33281a; }
+.foodpin { display: flex; flex-direction: column; align-items: center; cursor: pointer; }
+.foodpin .fp { width: 26px; height: 26px; border-radius: 50%; background: #fff; border: 2px solid #e8710a; display: grid; place-items: center; font-size: 14px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); }
+.foodpin.pick .fp { width: 34px; height: 34px; font-size: 19px; background: #e8710a; border-color: #fff; }
+.foodpin .fplbl { margin-top: 2px; background: rgba(255, 255, 255, 0.95); color: #5a2d00; border-radius: 6px; padding: 1px 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); }
+.night .foodpin .fp { background: #2b2f36; }
+.night .foodpin .fplbl { background: rgba(32, 35, 40, 0.95); color: #ffcf8a; }
+.fdiet { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 6px 0 8px; }
+.fdiet .chip { border: 1px solid var(--edge); background: var(--card-2); color: var(--ink); border-radius: 999px; padding: 5px 12px; font-size: 13px; }
+.fdiet .chip.on { background: #e8710a; border-color: #e8710a; color: #fff; }
+.foodlist { overflow-y: auto; display: flex; flex-direction: column; gap: 6px; min-height: 60px; }
+.foodlist .none { color: var(--ink-2); padding: 10px 2px; }
+.fmeal { background: #fff4e5; color: #5a2d00; border-radius: 12px; padding: 8px 10px; font-size: 14px; }
+.night .fmeal { background: #3d2c15; color: #ffe2b8; }
+.fitem { display: flex; align-items: center; gap: 10px; background: var(--card-2); border-radius: 12px; padding: 8px 10px; }
+.fitem.focus { outline: 2px solid #e8710a; }
+.fitem.weak { opacity: 0.75; }
+.fitem .fic { font-size: 22px; }
+.fitem .fnm { flex: 1; min-width: 0; font-size: 15px; }
+.fitem .fnm small { display: block; font-size: 12px; color: var(--ink-2); }
+.fitem .mini, .rateform .mini { border: 1px solid var(--edge); background: var(--card); border-radius: 999px; padding: 4px 10px; font-size: 12.5px; }
+.rateform .mini.on { background: #e8710a; color: #fff; border-color: #e8710a; }
+.rateform { background: var(--card); border: 1px solid var(--edge); border-radius: 12px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.rateform .stars { display: flex; gap: 4px; }
+.rateform .star { border: 0; background: transparent; font-size: 30px; color: #c7c9cc; padding: 0 2px; }
+.rateform .star.on { color: #f9ab00; }
+.rateform .rrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rateform .rprice, .faddrow input { width: 110px; border: 1px solid var(--edge); border-radius: 10px; padding: 7px 9px; font-size: 15px; background: var(--card-2); color: var(--ink); }
+.faddrow { display: flex; gap: 8px; margin-top: 6px; }
+.faddrow input { flex: 1; width: auto; }
+.fadd { margin-top: 8px; }
+.fnote { font-size: 11px; margin: 8px 0 0; }

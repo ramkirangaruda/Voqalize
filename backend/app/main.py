@@ -19,6 +19,10 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
 - ``FACE_PHOTO_KEY``: encrypts driver photo-check photos at rest (app/identity.py). ``FLEET_KEY``:
   when set, the fleet desk's photo-check endpoints need it (header ``X-Fleet-Key``).
   ``FACE_CHECKS=0`` turns photo checks off; ``FACE_ENGINE=process|inline|off`` (app/faces.py).
+- ``FOOD_FILE``: the food places file (default ``backend/data/food.json.gz``, built by
+  ``tools/build_food.py``; ``none`` for driver-added places only). ``FOOD_CLOCK=13:00`` pins
+  the time of day for meal suggestions (for a demo); ``FOOD_MIN_STOP_S`` is how long a stop
+  must last to count as a meal or tea stop (default 600).
 """
 
 from __future__ import annotations
@@ -526,6 +530,95 @@ def sign_photo(sid: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=302)
 
 
+# ─── food stops (app/food.py): cheap, good places a truck can stop at ──────
+
+
+@app.get("/api/food/status")
+def food_status() -> dict:
+    """How many places are loaded (and from which OpenStreetMap download), and what drivers added."""
+    return store.food.status()
+
+
+@app.get("/api/trucks/{truck_id}/food")
+def truck_food(truck_id: str, at: str | None = Query(default=None, max_length=5), limit: int = Query(default=12, ge=1, le=40)) -> dict:
+    """The food stops ahead on this truck's route (or its planned route), with the pick for the
+    next meal. ``at`` ("13:00") pins the time of day, for trying it at another hour."""
+    _truck(truck_id)
+    with store.lock:
+        lt = store.trucks[truck_id]
+        driving = lt.status in ("driving", "paused", "held")
+        plan = store.food.plan(lt.route, lt.km if driving else 0.0, truck_id, at=at, limit=limit)
+    return {**plan, "status": store.food.status(), "visits": store.food.visits(truck_id, limit=5)}
+
+
+@app.get("/api/food")
+def food_fleet(at: str | None = Query(default=None, max_length=5)) -> dict:
+    """For the fleet desk: each truck's next meal stop and the good stops on its route, where
+    the trucks stopped to eat (and for how long), and what drivers said about places."""
+    trucks = {}
+    with store.lock:
+        for tid, lt in store.trucks.items():
+            driving = lt.status in ("driving", "paused", "held")
+            plan = store.food.plan(lt.route, lt.km if driving else 0.0, tid, at=at, limit=6)
+            trucks[tid] = {"status": lt.status, "diet": plan["diet"], "meal": plan["meal"], "stops": plan["stops"], "good": plan["count"],
+                           "driver": lt.truck.driver}
+    return {"trucks": trucks, "visits": store.food.visits(limit=30), "rated": store.food.rated_places(), "status": store.food.status()}
+
+
+class FoodRating(BaseModel):
+    truck_id: str | None = Field(default=None, max_length=16)
+    stars: int | None = Field(default=None, ge=1, le=5)
+    price_inr: int | None = Field(default=None, ge=10, le=1500)
+    parking: bool | None = None
+    veg_only: bool | None = None
+    text: str = Field(default="", max_length=200)
+    client_ref: str | None = Field(default=None, max_length=64)
+
+
+@app.post("/api/food/{place_id}/rate")
+def food_rate(place_id: str, body: FoodRating) -> dict:
+    """A driver's tap rating (stars, meal price, parking) for a place. Safe to retry with the same client_ref."""
+    out = store.food.rate(place_id, body.truck_id, body.stars, body.price_inr, body.parking, body.veg_only, body.text, body.client_ref)
+    if not out["ok"] and out["reason"] == "unknown_place":
+        raise HTTPException(404, "unknown place")
+    if not out["ok"]:
+        raise HTTPException(422, out["reason"])
+    return out
+
+
+class FoodPlaceBody(BaseModel):
+    truck_id: str = Field(max_length=16)
+    name: str = Field(default="", max_length=80)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    kind: str = Field(default="dhaba", max_length=16)
+    stars: int | None = Field(default=None, ge=1, le=5)
+    price_inr: int | None = Field(default=None, ge=10, le=1500)
+    client_ref: str | None = Field(default=None, max_length=64)
+
+
+@app.post("/api/food/places")
+def food_add(body: FoodPlaceBody) -> dict:
+    """A driver adds a place to eat the map does not have, at the truck (or the given point)."""
+    _truck(body.truck_id)
+    with store.lock:
+        lat, lng = (body.lat, body.lng) if body.lat is not None and body.lng is not None else store.trucks[body.truck_id].position()
+    p, created = store.food.add_place(body.truck_id, lat, lng, body.name, body.kind, client_ref=body.client_ref)
+    if body.stars or body.price_inr:
+        store.food.rate(p.id, body.truck_id, body.stars, body.price_inr, client_ref=f"{body.client_ref}:r" if body.client_ref else None)
+    return {"ok": True, "created": created, "place": store.food.place_dict(p)}
+
+
+class FoodPref(BaseModel):
+    diet: str = Field(pattern="^(any|veg|nonveg)$")
+
+
+@app.post("/api/trucks/{truck_id}/food/pref")
+def food_pref(truck_id: str, body: FoodPref) -> dict:
+    _truck(truck_id)
+    return {"ok": True, "diet": store.food.set_pref(truck_id, body.diet)}
+
+
 # ─── trip controls ────────────────────────────────────────────────────────
 
 
@@ -812,6 +905,7 @@ async def healthz() -> dict:
         "sign_check": "on" if store.signs.enabled else "off",
         "fuel_photo_reader": "on" if llm.vision_enabled() else "off",
         "photo_checks": "on" if identity.enabled else "off",
+        "food_places": len(store.food.places),
     }
 
 
