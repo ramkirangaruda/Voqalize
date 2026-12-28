@@ -16,6 +16,7 @@ import { bearing, hav, NavMap } from "./navmap.js?v=8";
 import { arrowSvg, fmtClock, fmtDist, fmtDuration, instruction, prompt, UI } from "./navtext.js?v=8";
 import { prefetchRoute } from "./tilecache.js?v=8";
 import { GLYPHS, TILES } from "./navstyle.js?v=8";
+import { FOOD_T, FoodUI } from "./foodui.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -107,6 +108,9 @@ const nav = new NavMap("map", {
 });
 applyTheme();
 window.__nav = nav; // for tests and debugging
+// Food stops along the route: pins, the food sheet, the meal pick (foodui.js).
+const food = new FoodUI({ nav, truckId, lang: () => lang, onToast: (msg) => banner("info", msg, "") });
+window.__food = food;
 
 function applyTheme() {
   const th = themeNow();
@@ -225,6 +229,7 @@ function renderMe(v) {
   renderGps(v.gps);
   if (m === "preview") loadOptions(signsState === "checking" && v.signs_state !== "checking");
   signsState = v.signs_state;
+  if (v.route) food.refresh(routeKey);
 }
 let signsState = null;
 
@@ -356,6 +361,7 @@ function renderSheet(v) {
       ...z.map((x) => `🕙 ${escapeHtml(L.zone(x.km, x.name, x.window))}${x.verified ? "" : ` · ${escapeHtml(L.sample)}`}`),
       v.signs_state === "checking" ? `📷 ${escapeHtml(L.sign.checking)}` : v.signs_state === "paused" ? `📷 ${escapeHtml(L.sign.paused)}` : "",
       nSigns && options.length < 2 ? `<span class="utag">${escapeHtml(L.sign.tag)}</span> ${escapeHtml(L.sign.count(nSigns))}` : "",
+      food.metaLine(o ? o.food?.meal : v.food_next),
     ].filter(Boolean).join("<br>");
   } else if (mode === "nav") {
     const eta = v.eta_min ?? 0;
@@ -368,6 +374,7 @@ function renderSheet(v) {
     $("nvStepsText").textContent = L.steps;
     $("reportText").textContent = L.report;
     $("endText").textContent = L.end;
+    $("foodText").textContent = (FOOD_T[lang] || FOOD_T.en).title;
     $("pauseText").textContent = v.status === "paused" ? L.resume : L.pause;
     $("pauseIcon").innerHTML = v.status === "paused" ? '<path d="M7 4v16l13-8Z" fill="currentColor" stroke="none"/>' : '<path d="M8 5v14M16 5v14"/>';
     const z = (v.route && v.route.zones) || [];
@@ -413,8 +420,9 @@ document.addEventListener("sign-decided", (e) => {
 function renderAhead(v) {
   const list = (v.ahead || []).slice(0, 3);
   const signs = (v.signs_ahead || []).filter((a) => a.km <= 10 && !decidedHere.has(a.id)).slice(0, 2);
+  const meal = food.aheadItem(v.food_next);
   if (!list.length) {
-    $("ahead").innerHTML = signs.length ? signs.map(signItem).join("") : `<div class="none">${escapeHtml(t().nothingAhead)}</div>`;
+    $("ahead").innerHTML = (signs.length ? signs.map(signItem).join("") : `<div class="none">${escapeHtml(t().nothingAhead)}</div>`) + meal;
     return;
   }
   $("ahead").innerHTML = list
@@ -423,7 +431,7 @@ function renderAhead(v) {
       const fit = a.blocks ? ` · ${t().cantPass}` : LIMITS.includes(a.kind) && a.value != null ? ` · ${t().truckFits}` : "";
       return `<div class="item ${a.blocks ? "block" : ""}"><span class="ic">${HAZARD_ICON[a.kind] || "⚠️"}</span><span class="nm">${escapeHtml(hazardTitle(a))}<small>${escapeHtml(hzSource(a) + fit)}</small></span>${vote}<span class="km">${escapeHtml(fmtDist(a.km, lang))}</span></div>`;
     })
-    .join("") + signs.map(signItem).join("");
+    .join("") + signs.map(signItem).join("") + meal;
 }
 
 const votedHere = new Set();
@@ -520,6 +528,7 @@ function renderOptions() {
         o.toll_km > 0 ? `<span class="tag">${escapeHtml(L.toll(o.toll_km))}</span>` : "",
         reports ? `<span class="tag warn">${escapeHtml(L.reportsOn(reports))}</span>` : "",
         o.unverified ? `<span class="tag unverified">? ${escapeHtml(L.sign.count(o.unverified))}</span>` : "",
+        food.optionTags(o, options),
       ].join("");
       const more = o.minutes - options[0].minutes; // from the rounded times shown, so "1 hr 21 min" never says "1 min slower"
       const extra = more > 0 ? L.slower(more) : i ? L.same : "";
@@ -630,7 +639,9 @@ function addMsg(text, who) {
 function renderChips() {
   const c = $("chips");
   c.innerHTML = "";
-  for (const text of CHIPS[lang]) {
+  const chips = [...CHIPS[lang]];
+  chips.splice(4, 0, (FOOD_T[lang] || FOOD_T.en).chip);
+  for (const text of chips) {
     const b = document.createElement("button");
     b.className = "chip";
     b.textContent = text;
@@ -671,10 +682,16 @@ function renderChips() {
 
 function closeAll() {
   for (const id of ["drawer", "reportSheet", "stepsSheet", "endSheet", "scrim"]) $(id).classList.remove("show");
+  if (food.open_) food.close();
   $("search").hidden = true;
 }
 document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = closeAll));
-for (const id of ["reportSheet", "stepsSheet", "endSheet"]) $(id).addEventListener("click", (e) => e.target === $(id) && closeAll());
+for (const id of ["reportSheet", "stepsSheet", "endSheet", "foodSheet"]) $(id).addEventListener("click", (e) => e.target === $(id) && closeAll());
+$("foodSheet").addEventListener("click", (e) => food.onClick(e));
+const openFood = () => (closeAll(), food.open());
+$("foodFab").onclick = openFood;
+$("foodBtn").onclick = openFood;
+$("ahead").addEventListener("click", (e) => e.target.closest("[data-food-open]") && openFood());
 $("scrim").onclick = closeAll;
 const openMenu = () => {
   closeAll();
@@ -896,6 +913,9 @@ const actions = {
   focus_map(p) {
     setCam("free");
     nav.map.flyTo({ center: [p.lng, p.lat], zoom: p.zoom || 14, duration: 1200 });
+  },
+  show_food(p) {
+    food.show(p);
   },
   show_warning(p) {
     banner(p.level, p.title, p.body);

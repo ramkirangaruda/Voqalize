@@ -85,3 +85,12 @@ class FleetFocus(Action, name="fleet_focus"):
 def action_json(a: Action) -> dict:
     """The same ``{command, payload}`` shape Voqalize puts on the wire."""
     return {"command": type(a).__voqal_action__, "payload": a.model_dump(by_alias=True, mode="json")}
+
+
+class ShowFood(Action, name="show_food"):
+    """Food stops along the route on screen (the driver asked where to eat, or a meal is
+    coming up): the pick for the next meal and the good stops ahead, nearest first."""
+
+    stops: list[dict] = []
+    meal: dict | None = None
+    focus_id: str | None = None

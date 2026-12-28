@@ -9,8 +9,9 @@
 // Every alert is timed and reported to /api/alert-metrics, so "how long does a warning
 // take?" has a measured answer (see /api/alert-stats).
 
-const STALE_MS = { blocked: 45_000, held: 45_000, approach: 90_000, arrived: 120_000 };
-const PRIORITY = { blocked: 0, held: 0, approach: 1, arrived: 2 };
+const STALE_MS = { blocked: 45_000, held: 45_000, approach: 90_000, arrived: 120_000, food: 120_000, food_near: 60_000, food_rate: 300_000 };
+// Food suggestions wait behind every road warning.
+const PRIORITY = { blocked: 0, held: 0, approach: 1, arrived: 2, food: 4, food_near: 4, food_rate: 4 };
 const QUIET_MS = 1200; // let the agent finish its sentence first (danger does not wait)
 const MAX_WAIT_MS = 4000;
 const GAP_MS = 1200;

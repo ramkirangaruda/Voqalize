@@ -25,6 +25,7 @@
     <select id="region"></select>
   </label>
   <button class="btn" id="signsBtn" title="Signs seen in street photos (Mapillary) that nothing we know explains">📷 Signs <span class="cnt" id="signsCount" hidden></span></button>
+  <button class="btn" id="foodBtn" title="Where the drivers stop to eat, and the cheap, good stops on their routes">🍛 Food <span class="cnt" id="foodCount" hidden></span></button>
   <button class="btn" id="detailsBtn">Details</button>
   <button class="btn danger" id="reset" title="Remove driver reports and send every truck back to the start">Reset demo</button>
 </header>
@@ -83,6 +84,23 @@
   <h3>Decided</h3>
   <div class="signlist decided" id="signsDecided"></div>
   <p class="muted small" style="font-size:11px">Photos and sign positions © Mapillary contributors, CC BY-SA 4.0.</p>
+</section>
+<section class="card drawer" id="foodPanel">
+  <div class="rowhead"><b>Food stops</b><button class="round sm" id="closeFood">✕</button></div>
+  <p class="muted small">Cheap, good places to eat with room for a truck, along each truck's route, and the next meal the trip runs into. Places come from OpenStreetMap; prices and stars only from your drivers (OpenStreetMap has no ratings, and "cheap" is a guess from the kind of place until a driver gives a price).</p>
+  <div class="small" id="foodStatus"></div>
+  <div class="cols">
+    <div>
+      <h3>On the routes now</h3>
+      <div class="foodtrucks" id="foodTrucks"></div>
+    </div>
+    <div>
+      <h3>Where the trucks stopped to eat</h3>
+      <div class="foodvisits" id="foodVisits"></div>
+      <h3>What drivers said</h3>
+      <div class="foodrated" id="foodRated"></div>
+    </div>
+  </div>
 </section>
 <div class="tooltip" id="tip"></div>
 <script type="module" src="/static/fleet.js?v=8"></script>

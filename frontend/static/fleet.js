@@ -8,10 +8,10 @@ $("lang").value = lang;
 $("lang").onchange = (e) => (location.search = `?lang=${e.target.value}`);
 
 const CHIPS = {
-  en: ["Give me the summary", "Which trucks had warnings?", "Fuel cost?", "Where are the trucks?", "What did drivers report?", "How is Ramesh doing?", "Show all"],
-  hi: ["सारांश बताओ", "किन ट्रकों को चेतावनी मिली?", "डीज़ल कितना लगा?", "ट्रक कहाँ हैं?", "ड्राइवरों ने क्या रिपोर्ट किया?", "रमेश का हाल बताओ", "सब दिखाओ"],
-  ta: ["சுருக்கம் சொல்லு", "எந்த லாரிக்கு எச்சரிக்கை?", "டீசல் செலவு?", "லாரிகள் எங்கே?", "டிரைவர் புகார்கள்?", "முருகன் எப்படி?", "எல்லா லாரிகள்"],
-  kn: ["ಸಾರಾಂಶ ಹೇಳಿ", "ಯಾವ ಲಾರಿಗಳಿಗೆ ಎಚ್ಚರಿಕೆ ಬಂತು?", "ಡೀಸೆಲ್ ಖರ್ಚು ಎಷ್ಟು?", "ಲಾರಿಗಳು ಎಲ್ಲಿವೆ?", "ಚಾಲಕರು ಏನು ವರದಿ ಮಾಡಿದ್ದಾರೆ?", "ಮಂಜುನಾಥ್ ಹೇಗಿದ್ದಾರೆ?", "ಎಲ್ಲವನ್ನೂ ತೋರಿಸಿ"],
+  en: ["Give me the summary", "Which trucks had warnings?", "Fuel cost?", "Where are the trucks?", "What did drivers report?", "Where did the drivers eat?", "How is Ramesh doing?", "Show all"],
+  hi: ["सारांश बताओ", "किन ट्रकों को चेतावनी मिली?", "डीज़ल कितना लगा?", "ट्रक कहाँ हैं?", "ड्राइवरों ने क्या रिपोर्ट किया?", "ड्राइवरों ने खाना कहाँ खाया?", "रमेश का हाल बताओ", "सब दिखाओ"],
+  ta: ["சுருக்கம் சொல்லு", "எந்த லாரிக்கு எச்சரிக்கை?", "டீசல் செலவு?", "லாரிகள் எங்கே?", "டிரைவர் புகார்கள்?", "டிரைவர்கள் எங்கே சாப்பிட்டார்கள்?", "முருகன் எப்படி?", "எல்லா லாரிகள்"],
+  kn: ["ಸಾರಾಂಶ ಹೇಳಿ", "ಯಾವ ಲಾರಿಗಳಿಗೆ ಎಚ್ಚರಿಕೆ ಬಂತು?", "ಡೀಸೆಲ್ ಖರ್ಚು ಎಷ್ಟು?", "ಲಾರಿಗಳು ಎಲ್ಲಿವೆ?", "ಚಾಲಕರು ಏನು ವರದಿ ಮಾಡಿದ್ದಾರೆ?", "ಚಾಲಕರು ಎಲ್ಲಿ ಊಟ ಮಾಡಿದರು?", "ಮಂಜುನಾಥ್ ಹೇಗಿದ್ದಾರೆ?", "ಎಲ್ಲವನ್ನೂ ತೋರಿಸಿ"],
 };
 
 // City areas the fleet map can jump to: [lat, lng, zoom, label, truck ids based there].
@@ -132,6 +132,12 @@ function describe(e) {
       return `said a street-photo ${escapeHtml(SIGN_KIND[d.kind] || d.kind)} sign is not there`;
     case "sign_value":
       return `added the number on a confirmed sign: ${escapeHtml(String(d.value))}`;
+    case "food_stop":
+      return `stopped to eat at <b>${escapeHtml(d.name || "")}</b>, ${Math.round(d.minutes || 0)} min`;
+    case "food_rating":
+      return `rated <b>${escapeHtml(d.name || "")}</b>${d.stars ? ` ${"★".repeat(d.stars)}` : ""}${d.price_inr ? ` · meal ₹${d.price_inr}` : ""}${d.parking === true ? " · truck parking" : d.parking === false ? " · no truck parking" : ""}`;
+    case "food_place_added":
+      return `added a place to eat: <b>${escapeHtml(d.name || "")}</b>`;
     default:
       return escapeHtml(e.kind);
   }
@@ -252,6 +258,7 @@ $("rows").addEventListener("click", (e) => {
 });
 $("detailsBtn").onclick = () => {
   $("signsPanel").classList.remove("show");
+  $("foodPanel").classList.remove("show");
   $("details").classList.toggle("show");
 };
 $("closeDetails").onclick = () => $("details").classList.remove("show");
@@ -363,6 +370,7 @@ async function loadSigns(force = false) {
 }
 $("signsBtn").onclick = () => {
   $("details").classList.remove("show");
+  $("foodPanel").classList.remove("show");
   $("signsPanel").classList.toggle("show");
   renderSigns(true);
 };
@@ -387,8 +395,87 @@ document.addEventListener("sign-decided", () => {
   load();
 });
 
+// ── food stops (app/food.py) ───────────────────────────────────────────────
+const MEAL = { breakfast: "Breakfast", lunch: "Lunch", dinner: "Dinner", break: "Tea break" };
+const PARK = { drivers_yes: "truck parking (drivers say)", mapped: "truck parking", near: "truck park next door", fuel: "by a fuel pump", likely: "highway dhaba, usually room", drivers_no: "no truck parking (drivers say)", "": "parking not known" };
+const PRICE = { cheap: "cheap (guess)", mid: "price not known", costly: "chain, costs more" };
+let foodData = null;
+let foodSig = "";
+const foodLayer = L.layerGroup().addTo(map);
+
+function foodFacts(v) {
+  return [v.price_inr ? `meal ~₹${v.price_inr}` : PRICE[v.price] || "", v.stars ? `★ ${v.stars} (${v.ratings})` : "no ratings yet", PARK[v.parking] ?? "", v.diet === "veg_only" ? "pure veg" : v.diet === "nonveg" ? "non-veg" : ""]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function renderFood() {
+  if (!foodData) return;
+  const st = foodData.status;
+  const n = foodData.visits.length;
+  $("foodCount").hidden = !n;
+  $("foodCount").textContent = n;
+  if (!$("foodPanel").classList.contains("show")) return;
+  const sig = JSON.stringify([foodData.trucks, foodData.visits, foodData.rated]);
+  if (sig === foodSig) return;
+  foodSig = sig;
+  $("foodStatus").innerHTML =
+    st.data === "loaded"
+      ? `${fmt.format(st.places)} places to eat from OpenStreetMap (${escapeHtml(st.fetched || "")})${st.driver_added ? ` + ${st.driver_added} added by drivers` : ""} · ${st.ratings} driver ratings`
+      : `<b>No OpenStreetMap food data on this server</b> (run <code>python tools/build_food.py</code>, or the "Build road data" workflow). Only driver-added places: ${st.driver_added}.`;
+  $("foodTrucks").innerHTML = Object.entries(foodData.trucks)
+    .map(([tid, t]) => {
+      const meal = t.meal
+        ? `<div class="fmeal"><b>${escapeHtml(MEAL[t.meal.meal] || "")}:</b> ${escapeHtml(t.meal.name)} · ${t.meal.km} km · ~${escapeHtml(t.meal.eta)} · ${escapeHtml(foodFacts(t.meal))}</div>`
+        : `<div class="muted small">No meal stop on this trip${t.good ? "" : " (no good place found on the route)"}.</div>`;
+      const list = t.stops
+        .filter((v) => v.good)
+        .slice(0, 4)
+        .map((v) => `<div class="small fstop" data-lat="${v.lat}" data-lng="${v.lng}">🍛 <b>${escapeHtml(v.name)}</b> · ${v.km} km · ${escapeHtml(foodFacts(v))}</div>`)
+        .join("");
+      return `<div class="ftruck"><div><span class="dot" style="background:${TRUCK_COLORS[tid]}"></span><b>${tid}</b> ${escapeHtml(t.driver)} <span class="muted small">· ${escapeHtml(t.status)} · eats ${escapeHtml(t.diet === "veg" ? "veg" : t.diet === "nonveg" ? "non-veg" : "anything")} · ${t.good} good stops</span></div>${meal}${list}</div>`;
+    })
+    .join("");
+  $("foodVisits").innerHTML = foodData.visits.length
+    ? foodData.visits
+        .map((v) => `<div class="small fstop" data-lat="${v.lat}" data-lng="${v.lng}"><span class="dot" style="background:${TRUCK_COLORS[v.truck_id]}"></span><b>${escapeHtml(v.truck_id)}</b> at ${escapeHtml(v.name)} · ${Math.round(v.minutes)} min · ${new Date(v.arrived * 1000).toLocaleString("en-IN", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}${v.rated ? " · rated" : ""}</div>`)
+        .join("")
+    : '<div class="muted small">No food stops yet. A stop of 10 minutes or more at a place to eat shows here.</div>';
+  $("foodRated").innerHTML = foodData.rated.length
+    ? foodData.rated.map((v) => `<div class="small fstop" data-lat="${v.lat}" data-lng="${v.lng}">${escapeHtml(v.name)}${v.source === "driver" ? ' <span class="muted">(added by a driver)</span>' : ""} · ${escapeHtml(foodFacts(v))}</div>`).join("")
+    : '<div class="muted small">No ratings yet. Drivers rate a place by voice after a stop, or with a tap.</div>';
+  foodLayer.clearLayers();
+  for (const v of foodData.visits) {
+    if (v.lat == null) continue;
+    L.circleMarker([v.lat, v.lng], { radius: 6, color: "#e8710a", weight: 2, fillColor: "#fff4e5", fillOpacity: 1 })
+      .bindTooltip(`${v.truck_id} ate at ${v.name} (${Math.round(v.minutes)} min)`)
+      .addTo(foodLayer);
+  }
+}
+
+async function loadFood() {
+  try {
+    foodData = await (await fetch("/api/food")).json();
+    renderFood();
+  } catch {}
+}
+$("foodBtn").onclick = () => {
+  $("details").classList.remove("show");
+  $("signsPanel").classList.remove("show");
+  $("foodPanel").classList.toggle("show");
+  foodSig = "";
+  renderFood();
+};
+$("closeFood").onclick = () => $("foodPanel").classList.remove("show");
+$("foodPanel").addEventListener("click", (e) => {
+  const row = e.target.closest(".fstop");
+  if (row && row.dataset.lat && row.dataset.lat !== "null") map.flyTo([+row.dataset.lat, +row.dataset.lng], 16, { duration: 1.2 });
+});
+
 renderChips();
 load().then(() => agent.greet());
+loadFood();
+setInterval(loadFood, 10000);
 loadSigns();
 setInterval(loadSigns, 6000);
 setInterval(load, 2000);
