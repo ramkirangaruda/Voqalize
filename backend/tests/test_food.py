@@ -192,10 +192,11 @@ def test_drivers_words_change_the_score():
 
 def test_one_rating_cannot_make_a_place():
     s = store_with_food([("x", 10.0, "left", {"kind": "dhaba"}), ("y", 12.0, "left", {"kind": "dhaba"})])
+    before = _view(s, "x")["score"]
     s.food.rate("x", "T1", 5)
     s.food.rate("y", "T1", 1)
     x, y = _view(s, "x"), _view(s, "y")
-    assert 0 < x["score"] - _view(store_with_food([("x", 10.0, "left", {"kind": "dhaba"})]), "x")["score"] < 15
+    assert 0 < x["score"] - before < 15
     assert y["score"] > 30  # one bad night is not the end of a dhaba
 
 
