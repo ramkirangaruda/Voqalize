@@ -46,7 +46,7 @@ from voqalize.sdk import SessionRejected, run_session, serve
 from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
-from . import chalan_api, llm, understand
+from . import chalan_api, llm, owner_api, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
 from .retrieval import retrieve
@@ -54,7 +54,7 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
 # Text-mode conversations, by the page's session id. Small and short-lived.
@@ -96,6 +96,7 @@ async def lifespan(_app: FastAPI):
     live.bind_loop(asyncio.get_running_loop())
     tasks = [asyncio.create_task(_sim_loop())]
     store.signs.start()  # a background thread; returns at once (and does nothing without a token)
+    store.watch.start()  # looks up places near stops (OpenStreetMap), in a background thread
     if os.environ.get("VOQALIZE_CORTEX_URL") and os.environ.get("VOQALIZE_AGENT_SECRET"):
         tasks.append(asyncio.create_task(_cortex()))
     if ping_url := keepawake.target():
@@ -103,6 +104,7 @@ async def lifespan(_app: FastAPI):
     yield
     store.flush()  # GPS history still in the buffer
     store.signs.stop()
+    store.watch.stop()
     for t in tasks:
         t.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -110,6 +112,8 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Highway Saathi", lifespan=lifespan)
+# Stops near bars and liquor shops, advice the driver did not follow: the owner's alerts.
+app.include_router(owner_api.setup(store, live))
 
 # The Android app serves its pages from https://localhost inside the WebView and calls this
 # server from there, so those origins must be allowed. Nothing else is.
