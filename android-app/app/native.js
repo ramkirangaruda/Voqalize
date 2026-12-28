@@ -5,6 +5,7 @@
 //  - keeping the screen awake while driving
 //  - call audio for voice calls: the phone's call mode (its echo canceller and noise
 //    suppressor), a Bluetooth or wired headset when there is one, else the loudspeaker
+//  - music in the driver's own music app: play from search, pause / next song as media keys
 // The page finds this as window.SaathiNative. In a normal browser it does not exist.
 import { Capacitor, CapacitorHttp, registerPlugin } from "@capacitor/core";
 import { KeepAwake } from "@capacitor-community/keep-awake";
@@ -12,6 +13,7 @@ import { TextToSpeech } from "@capacitor-community/text-to-speech";
 
 const BackgroundGeolocation = registerPlugin("BackgroundGeolocation");
 const SaathiAudio = registerPlugin("SaathiAudio"); // android/app/src/main/java/.../SaathiAudioPlugin.java
+const SaathiMusic = registerPlugin("SaathiMusic"); // android/app/src/main/java/.../SaathiMusicPlugin.java
 const QKEY = "saathi-fixq";
 const MAX_QUEUE = 900; // 15 minutes of fixes; older ones are dropped
 const headers = { "Content-Type": "application/json" };
@@ -134,6 +136,13 @@ const SaathiNative = {
     stop: () => SaathiAudio.stopCall(),
     status: () => SaathiAudio.status(),
     onRoute: (cb) => SaathiAudio.addListener("route", cb),
+  },
+  // Music (static/music.js): play({query, package, url}) -> {ok, via}; key({op}) for
+  // pause | resume | next_song; apps() -> {apps: ["youtube_music", ...]} installed on this phone.
+  music: {
+    play: (o) => SaathiMusic.play(o),
+    key: (o) => SaathiMusic.key(o),
+    apps: () => SaathiMusic.apps(),
   },
   // Speaks with the phone's own voice. Returns false when the phone has no voice for that language.
   async speak(text, lang) {

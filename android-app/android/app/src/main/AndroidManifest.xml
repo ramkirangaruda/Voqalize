@@ -45,4 +45,16 @@
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <!-- GPS while the screen is off is declared by the background-geolocation plugin. -->
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- Music for the road (SaathiMusicPlugin): which music apps the phone has, and the apps that
+         take "play from search". Android 11+ hides other apps without these. -->
+    <queries>
+        <package android:name="com.google.android.apps.youtube.music" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.jio.media.jiobeats" />
+        <package android:name="com.google.android.youtube" />
+        <intent>
+            <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+        </intent>
+    </queries>
 </manifest>

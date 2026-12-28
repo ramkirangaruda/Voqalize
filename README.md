@@ -75,6 +75,15 @@ English, and gives what they say back to every other truck on the road.
   our map, so your route stays the same; is the sign there?"). The driver answers by voice
   ("yes, 4.2 metres" or "no sign") or with a tap, and the fleet desk can check the photo and
   confirm or dismiss it. A confirmed sign becomes a normal restriction that routing respects.
+- **Puts on music the driver likes, safely.** "किशोर कुमार के गाने लगाओ", "இளையராஜா பாட்டு போடு",
+  "ಹಳೆಯ ಕನ್ನಡ ಹಾಡು ಹಾಕು", or just "gaane lagao": the co-pilot picks a station from what the driver
+  has said they like (language, film, devotional, folk, era, singers, things they don't want) and
+  from the trip (a night drive or a tired driver gets lively songs to sing along to and a "stop
+  for tea" first; nearly there, something calmer), then opens it in the driver's own music app
+  (YouTube Music, Spotify, JioSaavn or YouTube). In the Android app it plays straight away by
+  Android's "play from search"; "next song", "gaana band karo" and "something else" work by
+  voice. While the truck moves the music panel shows one pick and nothing to set. No music API
+  and no key: see [docs/music.md](docs/music.md) for why.
 - **Warns about lane drift** (simulated signal) with a local chime and a short
   spoken line.
 - **Answers the fleet manager** by voice: trips, distance, estimated diesel,
@@ -306,6 +315,7 @@ We would rather a judge trust a smaller claim than doubt a bigger one.
 | Turn-by-turn steps | **Real**, worked out from the route's road pieces (junctions, slip roads, name changes). No lane data, and OpenStreetMap junction detail in India is uneven, so an odd "U-turn" or a missed slight turn is possible. |
 | Map tiles | **Real** OpenStreetMap data drawn from OpenFreeMap's free tiles; plain OpenStreetMap tiles are the fallback if those cannot be reached. |
 | Street-photo signs (Mapillary) | **Real data** once a free Mapillary token is set; off without one. Coverage on Indian roads is patchy and photos can be years old; Mapillary's sign types do not include the number on the sign, so whoever confirms one supplies it. Shown only as **unverified** until a person confirms it. |
+| Music for the road | **Real picks, no streaming.** A hand-made catalogue of 33 well-known stations, scored on the driver's taste and the trip; opened as a search in the driver's own music app. Play-from-search, media keys and returning to the map after opening the music app are written but **not yet tried on a phone**. |
 | Cab noise | **Mitigated, not measured.** The Android app opens the mic in phone-call mode (the phone's echo canceller and noise suppressor), prefers a Bluetooth or wired headset, and drops noise and echo lines; misheard words are handled as above. How well this works over a real engine needs the field test in docs/noisy-cab.md. |
 
 ## Layout
@@ -327,6 +337,7 @@ backend/
   app/places.py     destination search: built-in list + Nominatim
   app/retrieval.py  search over the shared driver hazard reports
   app/signs.py      Mapillary street-photo sign check (unverified signs along a route)
+  app/music.py      music for the road: taste, trip-aware picks, links to the driver's music app
   app/mvt.py        small Mapbox Vector Tile reader used by signs.py
   app/store.py      shared state, simulation, trips, fleet stats
   app/db.py         database layer: PostgreSQL + PostGIS in production, SQLite locally
@@ -340,10 +351,10 @@ tools/              road data (get_roads, fetch_osm, osm_from_pbf, slim_roads, l
 frontend/
   index.html, driver.html, fleet.html
   static/           page scripts and styles: driver (navmap, navstyle, navtext, tilecache),
-                    fleet, alerts, agent (voice), base (which server); vendored MapLibre,
+                    fleet, alerts, agent (voice), music, base (which server); vendored MapLibre,
                     Leaflet and the voice bundle
   build/            rebuilds static/vendor (npm install && npm run build)
-android-app/        Capacitor Android app (GPS, offline queue, call audio); APK built by
+android-app/        Capacitor Android app (GPS, offline queue, call audio, music); APK built by
                     the "Android APK" workflow
 ```
 

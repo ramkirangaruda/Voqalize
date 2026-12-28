@@ -16,6 +16,7 @@ import { bearing, hav, NavMap } from "./navmap.js?v=8";
 import { arrowSvg, fmtClock, fmtDist, fmtDuration, instruction, prompt, UI } from "./navtext.js?v=8";
 import { prefetchRoute } from "./tilecache.js?v=8";
 import { GLYPHS, TILES } from "./navstyle.js?v=8";
+import { MusicPanel } from "./music.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const qs = new URLSearchParams(location.search);
@@ -670,7 +671,7 @@ function renderChips() {
 }
 
 function closeAll() {
-  for (const id of ["drawer", "reportSheet", "stepsSheet", "endSheet", "scrim"]) $(id).classList.remove("show");
+  for (const id of ["drawer", "reportSheet", "stepsSheet", "endSheet", "musicSheet", "scrim"]) $(id).classList.remove("show");
   $("search").hidden = true;
 }
 document.querySelectorAll("[data-close]").forEach((b) => (b.onclick = closeAll));
@@ -685,6 +686,9 @@ $("menuBtn").onclick = openMenu;
 $("tcMenu").onclick = openMenu;
 $("reportBtn").onclick = () => (closeAll(), $("reportSheet").classList.add("show"));
 $("reportFab").onclick = () => (closeAll(), $("reportSheet").classList.add("show"));
+// Music (static/music.js): opens picks in the driver's own music app.
+const musicPanel = new MusicPanel({ truckId, lang: () => lang, isMoving: () => me?.status === "driving", banner });
+$("musicFab").onclick = () => (closeAll(), musicPanel.open());
 
 // ── right-hand buttons ────────────────────────────────────────────────────
 function renderSound() {
@@ -937,6 +941,15 @@ const actions = {
   },
   trip_state() {
     poll();
+  },
+  play_music(p) {
+    musicPanel.onPlay(p);
+  },
+  music_control(p) {
+    musicPanel.onControl(p.op);
+  },
+  music_prefs() {
+    musicPanel.onPrefs();
   },
 };
 
