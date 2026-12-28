@@ -490,3 +490,20 @@ setInterval(loadFood, 10000);
 loadSigns();
 setInterval(loadSigns, 6000);
 setInterval(load, 2000);
+
+// One bottom panel at a time: every panel (details, signs, stops, food, chalans, fuel, driver
+// checks) is a .card.drawer in the same place, so opening one closes whichever was open.
+{
+  const open = new Set([...document.querySelectorAll(".card.drawer.show")]);
+  new MutationObserver((changes) => {
+    for (const c of changes) {
+      const el = c.target;
+      if (!el.classList.contains("drawer")) continue;
+      if (el.classList.contains("show") && !open.has(el)) {
+        open.add(el);
+        for (const other of [...open]) if (other !== el) { open.delete(other); other.classList.remove("show"); }
+      } else if (!el.classList.contains("show")) open.delete(el);
+    }
+  }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"] });
+}
+

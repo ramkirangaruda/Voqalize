@@ -55,6 +55,10 @@ services:
         generateValue: true
       - key: FLEET_KEY
         sync: false
+      # Owner alerts on the phone (docs/stops-and-advice.md): an ntfy.sh topic URL with long
+      # random words in it; subscribe to the same topic in the free ntfy app. Optional.
+      - key: OWNER_PUSH_URL
+        sync: false
       - key: VOQALIZE_CORTEX_URL
         sync: false
       - key: VOQALIZE_AGENT_SECRET

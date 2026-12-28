@@ -8,6 +8,11 @@ body.flt { overflow: hidden; }
 .flt .top select { background: #eef1f5; color: #111; border: 1px solid #d5dae2; border-radius: 8px; padding: 5px 8px; }
 .flt .top .btn { background: #eef1f5; color: #111; border-color: #d5dae2; }
 .flt .top .btn.danger { color: #b3261e; }
+/* Seven panel buttons share the bar: keep each on one line and tighten it on laptop widths. */
+.flt .top .btn, .flt .top .brand { white-space: nowrap; }
+@media (max-width: 1520px) { .flt .top #filterPill { display: none; } .flt .top { gap: 6px; } .flt .top .btn { padding: 7px 10px; font-size: 13px; } }
+@media (max-width: 1300px) { .flt .top label.small { font-size: 0; } .flt .top label.small select { font-size: 13px; } .flt .top .btn { padding: 6px 8px; } }
+@media (max-width: 1180px) { .flt .top { overflow-x: auto; } .flt .top .btn, .flt .top select { flex-shrink: 0; } }
 
 .card { position: fixed; z-index: 480; background: #fff; color: #111; border-radius: 18px; box-shadow: 0 4px 20px rgba(0,0,0,.4); padding: 14px; }
 .card .muted { color: #5b6270; }

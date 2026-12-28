@@ -120,6 +120,10 @@ body.drv.night {
 #needle { stroke: none; transition: transform 0.15s linear; }
 #soundIcon { stroke: currentColor; }
 .fab.off { color: #b3261e; }
+/* Six round buttons (voice, report, music, food, map theme, compass) do not fit one column above
+   the bottom sheet on a short phone: make them smaller, and a short grid on the shortest. */
+@media (max-height: 820px) { .fabs { gap: 8px; } .fab { width: 40px; height: 40px; } .fab svg { width: 21px; height: 21px; } .fab.food span { font-size: 19px; } }
+@media (max-height: 700px) { .fabs { display: grid; grid-template-columns: repeat(3, 40px); direction: rtl; } }
 .mic {
   position: fixed; z-index: 480; right: 12px; bottom: calc(var(--sheet-h, 120px) + 14px);
   width: 60px; height: 60px; border-radius: 50%; border: 0; background: #f5a623; color: #1a1200; display: grid; place-items: center; box-shadow: 0 3px 12px rgba(0, 0, 0, 0.35);
