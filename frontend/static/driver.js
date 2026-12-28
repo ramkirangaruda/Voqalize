@@ -107,6 +107,8 @@ const nav = new NavMap("map", {
 });
 applyTheme();
 window.__nav = nav; // for tests and debugging
+// What the photo-check panel (idcheck.js) needs from this screen.
+window.SaathiDriver = { truckId, lang: () => lang, speak: (text) => speak(text) };
 
 function applyTheme() {
   const th = themeNow();
