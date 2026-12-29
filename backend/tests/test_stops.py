@@ -412,9 +412,14 @@ def test_phone_push_sends_plain_headers(monkeypatch, world):
     monkeypatch.setattr(owner.urllib.request, "urlopen", fake_urlopen)
     desk = store.watch.owner
     desk.push_url = "https://ntfy.example/topic"
+    monkeypatch.setenv("OWNER_PUSH_DETAILS", "1")
     desk._push_phone({"severity": "high", "kind": "stop_alcohol", "title": "T2 रुका near a bar", "body": "रमेश stopped"})
     assert sent and sent[0].get_header("Priority") == "high" and sent[0].get_header("Title").isascii()
     assert sent[0].data.decode() == "रमेश stopped"
+    # ntfy is a public service: by default the driver and the reason stay on the fleet desk.
+    monkeypatch.delenv("OWNER_PUSH_DETAILS")
+    desk._push_phone({"severity": "high", "kind": "stop_alcohol", "truck_id": "T2", "title": "T2 रुका near a bar", "body": "रमेश stopped"})
+    assert sent[1].get_header("Title") == "Highway Saathi: T2" and "रमेश" not in sent[1].data.decode()
 
 
 def test_owner_endpoints():

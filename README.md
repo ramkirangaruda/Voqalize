@@ -438,6 +438,12 @@ driver. The SDK's own suite also passes on what applies to a real brain:
 `python -m voqalize.conformance --brain-url ws://127.0.0.1:8000/brain --no-auth`
 (with `VOQALIZE_ALLOW_UNVERIFIED=1` on the server).
 
+## Security
+
+Every call for data needs a sign-in: the owner's fleet key, or a phone the owner connected to one
+truck. On your own computer (`http://localhost:8000`) nothing is asked while `FLEET_KEY` is empty.
+How it works, how to set it up and what it does not cover: [docs/SECURITY.md](docs/SECURITY.md).
+
 ## Deploy
 
 Free hosting, no card: the server on Render (Singapore), live state in Render Key Value,

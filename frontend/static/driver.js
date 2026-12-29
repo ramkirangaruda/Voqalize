@@ -44,7 +44,9 @@ const TRUCK_INFO = {
   T3: "T3 · Murugan (3.6 m, 19 t)",
   T4: "T4 · Manjunath, Bengaluru (3.8 m, 21 t)",
 };
-const trucksList = health.trucks || ["T1", "T2", "T3"];
+// A driver's phone is connected to one truck (static/base.js); the owner can open any.
+const myTruck = globalThis.SaathiAuth?.truck;
+const trucksList = myTruck ? [myTruck] : health.trucks || ["T1", "T2", "T3"];
 const truckId = trucksList.includes(qs.get("truck")) ? qs.get("truck") : trucksList.includes("T2") ? "T2" : trucksList[0];
 const DEFAULT_LANG = { T1: "hi", T2: "hi", T3: "ta", T4: "kn" };
 const LANGS = ["hi", "en", "ta", "kn"];
@@ -1042,6 +1044,7 @@ document.querySelectorAll("[data-drift]").forEach((b) => {
     agent.sensor(`lane_drift ${side}`);
   };
 });
+if (globalThis.SaathiAuth?.isDriver) $("simRow").hidden = true; // the simulation speed is the whole server's
 $("sim").onchange = (e) => post("/api/sim", { factor: +e.target.value });
 
 // ── keeping the map ready for no signal ───────────────────────────────────
@@ -1065,7 +1068,9 @@ async function poll() {
   polling = true;
   let s;
   try {
-    s = await (await fetch(`/api/state?truck=${truckId}&after=${lastAlert ?? 0}&rv=${pinsVersion}`)).json();
+    const r = await fetch(`/api/state?truck=${truckId}&after=${lastAlert ?? 0}&rv=${pinsVersion}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`); // signed out, or the server is busy
+    s = await r.json();
   } catch {
     polling = false;
     renderGps(me?.gps);

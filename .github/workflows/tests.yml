@@ -6,6 +6,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -34,9 +37,12 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: backend/requirements*.txt
-      - run: pip install -r requirements-dev.txt
+      - run: pip install --require-hashes -r requirements.lock && pip install -r requirements-dev.txt
       - name: Face models for the photo-check tests
         run: python ../tools/get_face_models.py && test -f data/models/face_detection_yunet_2023mar.onnx
+      - name: Known holes in the packages the server runs on
+        # CVE-2026-137940 is in Pillow's ImageMath, which nothing here uses; no fixed release yet.
+        run: pip install -q pip-audit && pip-audit --disable-pip --require-hashes -r requirements.lock --ignore-vuln CVE-2026-137940
       - name: Tests on SQLite
         env:
           FACE_MODELS_REQUIRED: "1"

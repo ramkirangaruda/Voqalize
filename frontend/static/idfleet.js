@@ -2,20 +2,10 @@
 // (with the photo next to the enrolment photo), "Check now", approve or reset an enrolment.
 //
 // Self-contained: it adds its own header button and panel, and talks only to /api/identity/...
-// When the server has FLEET_KEY set, it asks for the key once and keeps it in this browser.
 import { TRUCK_COLORS } from "./map.js?v=8";
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const KEY = "saathi-fleet-key";
-const key = () => {
-  try {
-    return localStorage.getItem(KEY) || "";
-  } catch {
-    return "";
-  }
-};
-
 // ── header button and panel ───────────────────────────────────────────────
 const btn = document.createElement("button");
 btn.className = "btn";
@@ -48,24 +38,13 @@ for (const id of ["detailsBtn", "signsBtn"]) $(id)?.addEventListener("click", ()
 
 // ── data ──────────────────────────────────────────────────────────────────
 async function api(path, body) {
-  const headers = { "X-Fleet-Key": key() };
-  const init = body === undefined ? { headers } : { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const init = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
   const r = await fetch(`/api/identity${path}`, init);
-  if (r.status === 401) {
-    const k = prompt("Fleet key for driver photo checks (set as FLEET_KEY on the server):");
-    if (k) {
-      try {
-        localStorage.setItem(KEY, k);
-      } catch {}
-      return api(path, body);
-    }
-    throw new Error("no key");
-  }
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
   return r;
 }
 
-const photoUrls = new Map(); // photo path -> blob: URL (photos need the key header, so no plain <img src>)
+const photoUrls = new Map(); // photo path -> blob: URL (photos need the sign-in, so no plain <img src>)
 async function photo(path) {
   if (photoUrls.has(path)) return photoUrls.get(path);
   try {
@@ -174,7 +153,6 @@ async function load(force = false) {
   else if (!st.models_present) notes.push("Face models are not downloaded yet: checks come here for you to look at until they are.");
   if (st.error) notes.push(`Matching problem: ${st.error}`);
   if (!st.encrypted) notes.push("Photos are stored unencrypted: set FACE_PHOTO_KEY on the server.");
-  if (!st.fleet_key) notes.push("Anyone with this page's address can see these photos: set FLEET_KEY on the server.");
   const html = [
     notes.map((x) => `<div class="idf-note">${esc(x)}</div>`).join("") +
       `<div class="muted small">Matching: ${esc(st.engine)} (${esc(st.model)}), match at similarity ≥ ${st.thresholds.match}, unsure from ${st.thresholds.unsure}. Photos of a match are deleted after ${st.retention.match_hours} h, others after ${st.retention.other_days} days.</div>`,

@@ -24,7 +24,7 @@ driver's enrolment photo. Here:
    the photo next to the enrolment photo, and the owner marks it "it's the driver" or "not the
    driver". Nothing here blocks the truck or accuses anyone on its own.
 
-Retention: photos are encrypted at rest when ``FACE_PHOTO_KEY`` is set. A matched check's
+Retention: photos and face embeddings are encrypted at rest when ``FACE_PHOTO_KEY`` is set. A matched check's
 photos are deleted after ``FACE_KEEP_MATCH_H`` hours (default 24); every other check photo after
 ``FACE_KEEP_DAYS`` days (default 30). Scores and decisions stay. Enrolment photos and their
 embeddings stay until the owner resets the enrolment or the driver withdraws consent.
@@ -137,6 +137,24 @@ class Vault:
                 return None
         return None  # encrypted with a key this server does not have
 
+    # Photos of other kinds (fuel gauges, bills, chalans) were first stored as bare base64.
+
+    def open_any(self, text: str | None) -> bytes | None:
+        if text and not text.startswith(("b64:", "f1:")):
+            return base64.b64decode(text)
+        return self.open(text)
+
+    # A face embedding identifies a person as a photo does, so it is sealed the same way.
+
+    def seal_json(self, value) -> str:
+        return self.seal(json.dumps(value).encode()) if self._f else json.dumps(value)
+
+    def open_json(self, text: str | None):
+        if text and text.startswith(("b64:", "f1:")):
+            raw = self.open(text)
+            return json.loads(raw) if raw else None
+        return json.loads(text) if text else None
+
 
 # ─── the decision on one check ───────────────────────────────────────────────
 
@@ -207,12 +225,25 @@ class IdentityCheck:
         self._stopped_since: dict[str, float] = {}
         self._app_seen: dict[str, float] = {}
         self._last_purge = 0.0
+        self.seed()
+
+    def seed(self) -> None:
+        """One row per truck; rows already there are kept."""
         with self.lock:
             have = {r["truck_id"] for r in self.db.execute("SELECT truck_id FROM id_drivers").fetchall()}
             for tid, t in geo.ALL_TRUCKS.items():
                 if tid not in have:
                     self.db.execute("INSERT INTO id_drivers (truck_id, driver_name, enrol_status) VALUES (?,?,?)", (tid, t.driver, "none"))
             self.db.commit()
+            self._seal_old_embeddings()
+
+    def _seal_old_embeddings(self) -> None:
+        """Embeddings saved before they were encrypted, or before FACE_PHOTO_KEY was set."""
+        if not self.vault.encrypted:
+            return
+        for r in self.db.execute("SELECT id, embedding FROM id_faces WHERE embedding LIKE '[%'").fetchall():
+            self.db.execute("UPDATE id_faces SET embedding=? WHERE id=?", (self.vault.seal_json(json.loads(r["embedding"])), r["id"]))
+        self.db.commit()
 
     # ── status ──
 
@@ -236,6 +267,12 @@ class IdentityCheck:
     def _check(self, cid: str) -> dict | None:
         r = self.db.execute("SELECT * FROM id_checks WHERE id=?", (cid,)).fetchone()
         return dict(r) if r else None
+
+    def check_truck(self, cid: str) -> str | None:
+        """The truck a check belongs to (for the sign-in check in identity_api.py)."""
+        with self.lock:
+            c = self._check(cid)
+        return c["truck_id"] if c else None
 
     def _open_check(self, tid: str) -> dict | None:
         r = self.db.execute(
@@ -441,7 +478,7 @@ class IdentityCheck:
             for p, r in good:
                 self.db.execute(
                     "INSERT INTO id_faces (truck_id, created_at, model, embedding, photo, quality) VALUES (?,?,?,?,?,?)",
-                    (tid, now, r["model"] if r else None, json.dumps(r["embedding"]) if r else None, self.vault.seal(p),
+                    (tid, now, r["model"] if r else None, self.vault.seal_json(r["embedding"]) if r else None, self.vault.seal(p),
                      json.dumps({k: r.get(k) for k in ("brightness", "sharpness", "det_score", "yaw")}) if r else None),
                 )
             self.db.commit()
@@ -461,8 +498,9 @@ class IdentityCheck:
         rows = self.db.execute("SELECT id, model, embedding, photo FROM id_faces WHERE truck_id=? ORDER BY id", (tid,)).fetchall()
         out, todo = [], []
         for r in rows:
-            if r["embedding"] and r["model"] == model:
-                out.append(json.loads(r["embedding"]))
+            emb = self.vault.open_json(r["embedding"]) if r["model"] == model else None
+            if emb:
+                out.append(emb)
             else:
                 todo.append(r)
         if todo:
@@ -471,7 +509,7 @@ class IdentityCheck:
             res = self.faces.analyze([im for _, im in pairs]) if pairs else None
             for (r, _), a in zip(pairs, res or []):
                 if a.get("embedding"):
-                    self.db.execute("UPDATE id_faces SET model=?, embedding=? WHERE id=?", (a["model"], json.dumps(a["embedding"]), r["id"]))
+                    self.db.execute("UPDATE id_faces SET model=?, embedding=? WHERE id=?", (a["model"], self.vault.seal_json(a["embedding"]), r["id"]))
                     out.append(a["embedding"])
             self.db.commit()
         return out

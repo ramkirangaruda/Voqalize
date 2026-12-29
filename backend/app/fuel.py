@@ -226,8 +226,11 @@ def learned(ratios: list[float]) -> dict:
 class FuelBook:
     def __init__(self, store) -> None:
         self.store = store
+        from .identity import Vault
+
         self.db = store.db
         self.lock = store.lock
+        self.vault = Vault(os.environ.get("FACE_PHOTO_KEY"))  # photos are encrypted at rest
         self._climb: dict[str, tuple[float, float]] = {}  # route key -> (up m, down m)
         if os.environ.get("FUEL_SAMPLES", "1") != "0":
             try:
@@ -294,7 +297,7 @@ class FuelBook:
             for k in ("tank_l", "kerb_t", "rated_kmpl"):
                 if k in vals and vals[k] not in (None, ""):
                     v = float(vals[k])
-                    if v <= 0 or (k == "tank_l" and v > 2000) or (k == "rated_kmpl" and v > 30) or (k == "kerb_t" and v >= TRUCKS[tid].gvw_t):
+                    if not math.isfinite(v) or v <= 0 or (k == "tank_l" and v > 2000) or (k == "rated_kmpl" and v > 30) or (k == "kerb_t" and v >= TRUCKS[tid].gvw_t):
                         raise ValueError(f"{tid}: {k} out of range")
                     cur[k] = v
             if vals.get("load") in LOADS:
@@ -435,7 +438,7 @@ class FuelBook:
             for s in stored:
                 self.db.execute(
                     "INSERT INTO fuel_photos (id, truck_id, ts, purpose, from_video, taken_at, dhash, w, h, data, reading, log_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (s["id"], truck_id, now, purpose, s["from_video"], s["taken"], s["dhash"], s["w"], s["h"], s["b64"],
+                    (s["id"], truck_id, now, purpose, s["from_video"], s["taken"], s["dhash"], s["w"], s["h"], self.vault.seal(s["jpeg"]),
                      json.dumps({**reading, "notes": notes}), None),
                 )
             self.db.commit()
@@ -474,7 +477,7 @@ class FuelBook:
 
     def photo(self, pid: str) -> bytes | None:
         r = self.db.execute("SELECT data FROM fuel_photos WHERE id=?", (pid,)).fetchone()
-        return base64.b64decode(r["data"]) if r else None
+        return self.vault.open_any(r["data"]) if r else None
 
     # ── logging a gauge check or a refuel ─────────────────────────────
 

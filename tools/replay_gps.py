@@ -9,7 +9,7 @@ to show stop detection and the owner's alerts. ``--warp`` gives each fix a phone
 second after the last, however fast they are sent, so with ``--rate 20`` an 8-minute stop
 replays in 24 seconds and still counts as 8 minutes. Use ``--warp`` on a demo server only: the
 phone clock it sends runs ahead of the real one, so start a new trip before a real phone.
-``--gpx`` replays a recorded file (any GPX with <trkpt lat lon><time>). ``--rate`` plays it
+If the server has a FLEET_KEY, set the same FLEET_KEY in this environment. ``--gpx`` replays a recorded file (any GPX with <trkpt lat lon><time>). ``--rate`` plays it
 faster than real time (5 = five times faster). The truck must have a trip started
 (POST /api/trucks/T2/start, or the Start button) for progress to count.
 """
@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import re
 import time
@@ -27,7 +28,7 @@ from datetime import datetime
 
 
 def call(url: str, data: dict | None = None):
-    req = urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(), headers={"Content-Type": "application/json"})
+    req = urllib.request.Request(url, data=None if data is None else json.dumps(data).encode(), headers={"Content-Type": "application/json", **({"X-Fleet-Key": os.environ["FLEET_KEY"]} if os.environ.get("FLEET_KEY") else {})})
     with urllib.request.urlopen(req, timeout=15) as r:
         return json.loads(r.read())
 

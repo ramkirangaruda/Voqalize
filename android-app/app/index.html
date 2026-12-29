@@ -37,6 +37,7 @@
     <option value="">Truck's usual language</option>
     <option value="kn">ಕನ್ನಡ</option><option value="hi">हिन्दी</option><option value="ta">தமிழ்</option><option value="en">English</option>
   </select>
+  <p class="sub" style="margin:10px 0 0;font-size:13px">The first time, the driver screen asks for the code from your fleet owner. The code decides the truck.</p>
   <button id="driver">Open driver screen</button>
   <button class="sec" id="fleet">Open fleet screen</button>
 </section>
@@ -49,7 +50,10 @@
   var LIVE = "https://highway-saathi.onrender.com";
   var q = new URLSearchParams(location.search);
   // The address can come in the link: …/index.html?server=https://example.com
-  if (q.get("server")) localStorage.setItem("saathi-base", q.get("server").replace(/\/+$/, ""));
+  // Only https: the sign-in and the truck's position must not cross the network in the clear.
+  // (http works for this phone itself, for testing.)
+  function safe(v) { return /^https:\/\/[^\/\s]+$/.test(v) || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(v); }
+  if (q.get("server") && safe(q.get("server").replace(/\/+$/, ""))) localStorage.setItem("saathi-base", q.get("server").replace(/\/+$/, ""));
   $("base").value = localStorage.getItem("saathi-base") || LIVE;
   var trucks = [];
   function showLive() { $("live").hidden = $("base").value.trim().replace(/\/+$/, "") === LIVE; }
@@ -62,6 +66,11 @@
   async function check() {
     trucks = [];
     $("msg").className = "";
+    if (!safe($("base").value.trim().replace(/\/+$/, "") || LIVE)) {
+      $("msg").className = "bad";
+      $("msg").textContent = "The address must start with https://";
+      return false;
+    }
     // A free server that was asleep takes about a minute to start, so say so while waiting.
     $("msg").textContent = "Checking…";
     var slow = setTimeout(function () { $("msg").textContent = "Still checking. If the server was asleep it takes about a minute to wake up…"; }, 4000);
@@ -69,7 +78,7 @@
       var h = await (await fetch(base() + "/healthz", { cache: "no-store" })).json();
       clearTimeout(slow);
       trucks = h.trucks || [];
-      $("truck").innerHTML = trucks.map(function (t) { return "<option>" + t + "</option>"; }).join("");
+      $("truck").replaceChildren.apply($("truck"), trucks.map(function (t) { return new Option(t, t); }));
       var last = localStorage.getItem("saathi-truck"); if (last && trucks.indexOf(last) >= 0) $("truck").value = last;
       $("msg").className = "ok";
       $("msg").textContent = "Connected. Version " + h.version + ", roads: " + h.roads + ", database: " + (h.database || "?") + ".";

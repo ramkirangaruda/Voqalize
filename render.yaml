@@ -9,7 +9,7 @@ services:
     runtime: python
     plan: free
     region: singapore          # closest Render region to India
-    buildCommand: pip install -r backend/requirements.txt && python tools/get_roads.py && python tools/get_face_models.py
+    buildCommand: pip install --require-hashes -r backend/requirements.lock && python tools/get_roads.py && python tools/get_face_models.py
     startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips '*'
     healthCheckPath: /healthz
     autoDeployTrigger: commit
@@ -50,11 +50,14 @@ services:
       - key: VOQALIZE_SECRET_KEY
         sync: false
       # Driver photo checks (docs/driver-identity.md). Render makes up a random key that encrypts
-      # the photos at rest. FLEET_KEY: a password of your choice for the fleet desk's photo pages.
+      # photos and face data at rest.
       - key: FACE_PHOTO_KEY
         generateValue: true
+      # The owner's password for the whole server (docs/SECURITY.md). Render makes a random one if
+      # there is none yet: read it under Environment and type it on the fleet page. Changing it
+      # signs everyone out.
       - key: FLEET_KEY
-        sync: false
+        generateValue: true
       # Owner alerts on the phone (docs/stops-and-advice.md): an ntfy.sh topic URL with long
       # random words in it; subscribe to the same topic in the free ntfy app. Optional.
       - key: OWNER_PUSH_URL

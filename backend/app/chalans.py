@@ -26,6 +26,7 @@ free API for fleets). The owner pastes the SMS or types the chalan and can attac
 from __future__ import annotations
 
 import base64
+import os
 import json
 import re
 import time
@@ -280,8 +281,11 @@ class ChalanLog:
     """The chalan log and the driver shifts, stored in the app's database."""
 
     def __init__(self, store: "Store") -> None:
+        from .identity import Vault
+
         self.store = store
         self.db = store.db
+        self.vault = Vault(os.environ.get("FACE_PHOTO_KEY"))  # photos are encrypted at rest
 
     # ─── drivers ──────────────────────────────────────────────────────
 
@@ -690,12 +694,16 @@ class ChalanLog:
         raw = base64.b64decode(m.group(2), validate=False)
         if len(raw) > PHOTO_MAX_BYTES:
             raise ValueError("The photo is too large (2 MB at most).")
+        kind = m.group(1)
+        real = {"image/jpeg": raw[:3] == b"\xff\xd8\xff", "image/png": raw[:8] == b"\x89PNG\r\n\x1a\n", "image/webp": raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"}
+        if not real[kind]:
+            raise ValueError("That file is not the kind of photo it says it is.")
         with self.store.lock:
             n = self.db.execute("SELECT COUNT(*) FROM chalan_photos WHERE chalan_id=?", (cid,)).fetchone()[0]
             if n >= PHOTOS_PER_CHALAN:
                 raise ValueError(f"A chalan keeps at most {PHOTOS_PER_CHALAN} photos.")
             self.db.execute("INSERT INTO chalan_photos (chalan_id, mime, data, bytes, created_at) VALUES (?,?,?,?,?)",
-                            (cid, m.group(1), base64.b64encode(raw).decode(), len(raw), time.time()))
+                            (cid, m.group(1), self.vault.seal(raw), len(raw), time.time()))
             self.db.commit()
             pid = self.db.execute("SELECT MAX(id) FROM chalan_photos WHERE chalan_id=?", (cid,)).fetchone()[0]
         return int(pid)
@@ -703,7 +711,8 @@ class ChalanLog:
     def photo(self, cid: str, pid: int) -> tuple[str, bytes] | None:
         with self.store.lock:
             r = self.db.execute("SELECT mime, data FROM chalan_photos WHERE id=? AND chalan_id=?", (pid, cid)).fetchone()
-        return (r["mime"], base64.b64decode(r["data"])) if r else None
+        data = self.vault.open_any(r["data"]) if r else None
+        return (r["mime"], data) if data is not None else None
 
     # ─── sample chalans for the demo ──────────────────────────────────
 

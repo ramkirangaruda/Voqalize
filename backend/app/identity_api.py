@@ -1,4 +1,4 @@
-"""HTTP API for the driver photo checks (app/identity.py).
+"""HTTP API for the driver photo checks (app/identity.py). Who may call what: app/auth.py.
 
 Driver app (the phone):
   GET  /api/identity/trucks/{truck}            consent, enrolment, and "ask for photos now?"
@@ -7,7 +7,7 @@ Driver app (the phone):
   POST /api/identity/checks/{id}/photos        {"frames": [looking at camera, head turned], "speed_kmh", "lat", "lng"}
   POST /api/identity/checks/{id}/snooze
 
-Fleet desk (needs the X-Fleet-Key header when FLEET_KEY is set on the server):
+Fleet desk (owner only):
   GET  /api/identity/fleet                     every truck's state, alerts to review, recent results
   GET  /api/identity/checks/{id}/photo?frame=0|1
   GET  /api/identity/trucks/{truck}/enrol-photo
@@ -21,12 +21,11 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hmac
-import os
 
-from fastapi import APIRouter, Header, HTTPException, Response
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from .auth import own_truck
 from .identity import IdentityCheck
 
 MAX_PHOTO_B64 = 600_000  # about 450 KB of JPEG; the app sends 640 px photos of about 60 KB
@@ -55,7 +54,7 @@ class EnrolBody(BaseModel):
 
 class PhotosBody(BaseModel):
     frames: list[str] = Field(min_length=1, max_length=2)
-    speed_kmh: float | None = None
+    speed_kmh: float | None = Field(default=None, allow_inf_nan=False)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
 
@@ -69,14 +68,16 @@ def make_router(identity: IdentityCheck) -> APIRouter:
     r = APIRouter(prefix="/api/identity")
 
     def truck(tid: str) -> str:
+        own_truck(tid)
         if tid not in identity.store.trucks:
             raise HTTPException(404, "unknown truck")
         return tid
 
-    def fleet(key: str | None) -> None:
-        want = os.environ.get("FLEET_KEY")
-        if want and not (key and hmac.compare_digest(key, want)):
-            raise HTTPException(401, "fleet key needed")
+    def own_check(cid: str) -> None:
+        tid = identity.check_truck(cid)
+        if tid is None:
+            raise HTTPException(404, "unknown check")
+        own_truck(tid)
 
     def photos(items: list[str]) -> list[bytes]:
         if any(len(p) > MAX_PHOTO_B64 for p in items):
@@ -99,6 +100,7 @@ def make_router(identity: IdentityCheck) -> APIRouter:
 
     @r.post("/checks/{cid}/photos")
     def check_photos(cid: str, body: PhotosBody) -> dict:
+        own_check(cid)
         out = identity.submit(cid, photos(body.frames), body.model_dump(exclude={"frames"}))
         if not out["ok"] and out["reason"] == "unknown_check":
             raise HTTPException(404, "unknown check")
@@ -106,54 +108,46 @@ def make_router(identity: IdentityCheck) -> APIRouter:
 
     @r.post("/checks/{cid}/snooze")
     def snooze(cid: str) -> dict:
+        own_check(cid)
         return identity.snooze(cid)
 
     # ── fleet desk ──
 
     @r.get("/fleet")
-    def fleet_view(x_fleet_key: str | None = Header(default=None)) -> dict:
-        fleet(x_fleet_key)
-        out = identity.fleet_view()
-        out["status"]["fleet_key"] = bool(os.environ.get("FLEET_KEY"))
-        return out
+    def fleet_view() -> dict:
+        return identity.fleet_view()
 
     @r.get("/checks/{cid}/photo")
-    def check_photo(cid: str, frame: int = 0, x_fleet_key: str | None = Header(default=None)) -> Response:
-        fleet(x_fleet_key)
+    def check_photo(cid: str, frame: int = 0) -> Response:
         data = identity.check_photo(cid, 1 if frame == 1 else 0)
         if not data:
             raise HTTPException(404, "no photo (deleted after the retention period, or never taken)")
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @r.get("/trucks/{tid}/enrol-photo")
-    def enrol_photo(tid: str, x_fleet_key: str | None = Header(default=None)) -> Response:
-        fleet(x_fleet_key)
+    def enrol_photo(tid: str) -> Response:
         data = identity.enrol_photo(truck(tid))
         if not data:
             raise HTTPException(404, "no enrolment photo")
         return Response(data, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @r.post("/checks/{cid}/review")
-    def review(cid: str, body: ReviewBody, x_fleet_key: str | None = Header(default=None)) -> dict:
-        fleet(x_fleet_key)
+    def review(cid: str, body: ReviewBody) -> dict:
         out = identity.review(cid, body.decision, "fleet", body.note)
         if not out["ok"] and out["reason"] == "unknown_check":
             raise HTTPException(404, "unknown check")
         return out
 
     @r.post("/trucks/{tid}/check-now")
-    def check_now(tid: str, x_fleet_key: str | None = Header(default=None)) -> dict:
-        fleet(x_fleet_key)
+    def check_now(tid: str) -> dict:
         return identity.check_now(truck(tid))
 
     @r.post("/trucks/{tid}/approve")
-    def approve(tid: str, x_fleet_key: str | None = Header(default=None)) -> dict:
-        fleet(x_fleet_key)
+    def approve(tid: str) -> dict:
         return identity.approve(truck(tid))
 
     @r.post("/trucks/{tid}/reset")
-    def reset(tid: str, x_fleet_key: str | None = Header(default=None)) -> dict:
-        fleet(x_fleet_key)
+    def reset(tid: str) -> dict:
         return identity.reset(truck(tid))
 
     return r

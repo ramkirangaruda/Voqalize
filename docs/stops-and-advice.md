@@ -34,7 +34,8 @@ reaches the owner three ways:
 2. **On the owner's phone, free**: set `OWNER_PUSH_URL` to an [ntfy](https://ntfy.sh) topic
    (free, open source, no account), for example `https://ntfy.sh/saathi-<long random words>`,
    and subscribe to the same topic in the ntfy app. Anyone who knows a topic name can read it,
-   so make it long and random, or run your own ntfy server.
+   so make it long and random, or run your own ntfy server. The push names only the truck;
+   `OWNER_PUSH_DETAILS=1` adds the driver, place and reason.
 3. **In the list**: every stop, alert and piece of advice is kept (Stops & advice panel,
    `GET /api/owner/stops`, `/api/owner/notices`, `/api/owner/advice`). The owner can mark a
    stop *OK*, *Explained* (with a note) or *Follow up*.

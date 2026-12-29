@@ -152,6 +152,7 @@ class Store:
         # Traffic signs from Mapillary street photos along the routes (does nothing without a token).
         self.signs = SignCheck(self)
         self.music = MusicDesk(self.db)
+        self._votes: dict[tuple[str, str], tuple[bool, float]] = {}  # (report, truck) -> (still there?, when)
         # Food stops along the routes: OpenStreetMap places plus drivers' ratings (app/food.py).
         self.food = FoodGuide(self)
         self.trucks: dict[str, LiveTruck] = {tid: LiveTruck(t) for tid, t in TRUCKS.items()}
@@ -330,6 +331,20 @@ class Store:
             r = self.restrictions.get(rid)
             if r is None or r.source == "seed" and False:
                 return None
+            # One say per truck per report in 12 hours: one phone tapping "gone" again and again
+            # must not take a low bridge off everyone's map.
+            if truck_id:
+                before = self._votes.get((rid, truck_id))
+                if before and time.time() - before[1] < 12 * 3600:
+                    if before[0] == still_there:
+                        return r
+                    if before[0]:  # changed their mind: the earlier answer no longer counts
+                        r.confirms = max(1, r.confirms - 1)
+                    else:
+                        r.disputes = max(0, r.disputes - 1)
+                if len(self._votes) > 5000:
+                    self._votes.clear()
+                self._votes[(rid, truck_id)] = (still_there, time.time())
             if still_there:
                 r.confirms += 1
                 r.last_confirmed = time.time()
@@ -348,6 +363,7 @@ class Store:
             self.db.execute("DELETE FROM trips WHERE status != 'done' OR id LIKE 'live-%'")
             self.db.commit()
             self.restrictions = {k: v for k, v in self.restrictions.items() if v.source != "driver"}
+            self._votes.clear()
             self.rev += 1
             self.signs.reset_decisions()
             self.fuel.reset()

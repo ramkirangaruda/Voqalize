@@ -16,7 +16,9 @@ const SaathiAudio = registerPlugin("SaathiAudio"); // android/app/src/main/java/
 const SaathiMusic = registerPlugin("SaathiMusic"); // android/app/src/main/java/.../SaathiMusicPlugin.java
 const QKEY = "saathi-fixq";
 const MAX_QUEUE = 900; // 15 minutes of fixes; older ones are dropped
-const headers = { "Content-Type": "application/json" };
+// The sign-in of this phone (static/base.js), read each time: it can change while the app runs.
+const headers = () => ({ "Content-Type": "application/json", ...(globalThis.SaathiAuth?.headers() || {}) });
+const signedOut = (status) => status === 401 || status === 403 || status === 429 || status === 503;
 const base = () => globalThis.SAATHI_BASE || "";
 
 const state = { running: false, truck: null, last: null, lastFixAt: 0, fixes: 0, sent: 0, failed: 0, queued: 0, permission: "unknown" };
@@ -41,10 +43,12 @@ async function flush() {
   flushing = true;
   try {
     const batch = queue.slice(0, 300);
-    const r = await CapacitorHttp.post({ url: `${base()}/api/trucks/${state.truck}/fixes`, headers, data: batch, connectTimeout: 6000, readTimeout: 15000 });
+    const r = await CapacitorHttp.post({ url: `${base()}/api/trucks/${state.truck}/fixes`, headers: headers(), data: batch, connectTimeout: 6000, readTimeout: 15000 });
     if (r.status >= 200 && r.status < 300) {
       queue = queue.slice(batch.length);
       saveQueue();
+    } else if (signedOut(r.status)) {
+      nextTry = Date.now() + 30000; // keep the fixes until the phone is connected again
     } else if (r.status >= 400 && r.status < 500) {
       queue = []; // the server refuses these (unknown truck, bad data): do not keep retrying
       saveQueue();
@@ -66,13 +70,13 @@ async function sendFix(fix) {
     return flush();
   }
   try {
-    const r = await CapacitorHttp.post({ url: `${base()}/api/trucks/${state.truck}/fix`, headers, data: fix, connectTimeout: 4000, readTimeout: 6000 });
+    const r = await CapacitorHttp.post({ url: `${base()}/api/trucks/${state.truck}/fix`, headers: headers(), data: fix, connectTimeout: 4000, readTimeout: 6000 });
     if (r.status >= 200 && r.status < 300) {
       state.sent++;
       state.lastReply = r.data;
       return r.data;
     }
-    if (r.status >= 500) throw new Error(`server ${r.status}`);
+    if (r.status >= 500 || signedOut(r.status)) throw new Error(`server ${r.status}`);
     state.failed++; // refused (4xx): not worth saving
   } catch {
     state.failed++;

@@ -30,6 +30,7 @@ from datetime import datetime, timedelta, timezone
 from . import llm
 
 MAX_UPLOAD_BYTES = 1_500_000  # per image, after base64 decoding (the page sends ~150 KB)
+MAX_PIXELS = 16_000_000  # the page shrinks photos to far less before sending
 MAX_SIDE = 1024
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -88,12 +89,16 @@ def normalise(raw: bytes) -> tuple[bytes, int, int, str]:
     from PIL import Image, ImageOps
 
     try:
-        im = Image.open(io.BytesIO(raw))
+        # Only the header is read here. The size is checked before any pixel is decoded: a small
+        # file can claim an enormous picture and fill the server's memory.
+        im = Image.open(io.BytesIO(raw), formats=("JPEG", "PNG", "WEBP"))
+        if im.width * im.height > MAX_PIXELS:
+            raise BadImage("image too large")
         im.load()
+    except BadImage:
+        raise
     except Exception as e:
-        raise BadImage(f"not an image: {e}") from e
-    if im.width * im.height > 40_000_000:
-        raise BadImage("image too large")
+        raise BadImage("not a photo this server can read (JPEG, PNG or WebP)") from e
     im = ImageOps.exif_transpose(im).convert("RGB")
     im.thumbnail((MAX_SIDE, MAX_SIDE))
     out = io.BytesIO()

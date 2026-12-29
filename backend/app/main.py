@@ -16,8 +16,10 @@ Run it with ``uvicorn app.main:app`` from ``backend/``. Environment:
 - ``MAPILLARY_TOKEN``: a free Mapillary client token (``MLY|...``). Turns on the street-photo
   sign check (app/signs.py). Without it that check is off and nothing else changes.
   ``SIGN_CHECK=0`` turns it off even with a token.
-- ``FACE_PHOTO_KEY``: encrypts driver photo-check photos at rest (app/identity.py). ``FLEET_KEY``:
-  when set, the fleet desk's photo-check endpoints need it (header ``X-Fleet-Key``).
+- ``FLEET_KEY``: the owner's password (at least 12 characters). Everything under ``/api`` needs a
+  sign-in made from it (app/auth.py, docs/SECURITY.md). Without it only this computer
+  (``http://localhost``) can use the server.
+- ``FACE_PHOTO_KEY``: encrypts photos and face data at rest (app/identity.py).
   ``FACE_CHECKS=0`` turns photo checks off; ``FACE_ENGINE=process|inline|off`` (app/faces.py).
 - ``FOOD_FILE``: the food places file (default ``backend/data/food.json.gz``, built by
   ``tools/build_food.py``; ``none`` for driver-added places only). ``FOOD_CLOCK=13:00`` pins
@@ -40,19 +42,22 @@ from pathlib import Path
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Query, WebSocket
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel as _BaseModel, ConfigDict, Field
 from starlette.websockets import WebSocketDisconnect
 
 from voqalize.sdk import SessionRejected, run_session, serve
 
+from . import auth as authmod
 from . import geo, keepawake, places
 from . import live as livemod
 from .actions import action_json
+from .auth import act_as, own_truck
 from . import chalan_api, fuel_api, llm, music, owner_api, understand
 from .brain import CoPilotBrain
 from .copilot import CoPilot
@@ -63,9 +68,19 @@ from .store import Store
 
 FRONTEND = Path(__file__).resolve().parents[2] / "frontend"
 CONNECT_URL = os.environ.get("VOQALIZE_CONNECT_URL", "https://signal.voqalize.com/api/v1/sessions.connect")
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 
 store = Store(sim_factor=float(os.environ.get("SIM_FACTOR", "20")))
+
+
+class BaseModel(_BaseModel):
+    """Request bodies: no NaN or infinity (they break distances and cannot be sent back as JSON),
+    and no text longer than any screen here sends."""
+
+    model_config = ConfigDict(allow_inf_nan=False, str_max_length=2000)
+
+
+MAX_CHATS = 300
 # Text-mode conversations, by the page's session id. Small and short-lived.
 _chats: dict[str, tuple[CoPilot, float]] = {}
 
@@ -133,9 +148,23 @@ async def lifespan(_app: FastAPI):
             await t
 
 
-app = FastAPI(title="Highway Saathi", lifespan=lifespan)
+# No /docs or /openapi.json: a public list of every endpoint helps only an attacker.
+app = FastAPI(title="Highway Saathi", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+auth = authmod.Auth(store)
+app.include_router(authmod.make_router(auth))
+
+
+@app.exception_handler(RequestValidationError)
+async def bad_request(_request, exc: RequestValidationError) -> JSONResponse:
+    """What was wrong, without sending the input back (it may be a photo, a key, or a NaN that
+    cannot be written as JSON)."""
+    return JSONResponse({"detail": [{k: e[k] for k in ("loc", "msg", "type")} for e in exc.errors()]}, status_code=422)
+
+
+# Added first, so it runs inside CORS and compression: a refusal still carries CORS headers.
+app.add_middleware(authmod.AuthMiddleware, auth=auth)
 # Stops near bars and liquor shops, advice the driver did not follow: the owner's alerts.
-app.include_router(owner_api.setup(store, live))
+app.include_router(owner_api.setup(store, live, auth))
 app.include_router(identity_router(identity))
 
 # The Android app serves its pages from https://localhost inside the WebView and calls this
@@ -143,8 +172,8 @@ app.include_router(identity_router(identity))
 app.add_middleware(
     CORSMiddleware,
     allow_origin_regex=r"^(https?|capacitor)://localhost(:\d+)?$",
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 # The 1 s state poll is about 100 KB of JSON with real roads; compressed it is about 20 KB.
 # Free hosts meter bandwidth (Render: 5 GB a month), so this matters. Server-sent events
@@ -200,7 +229,10 @@ async def graph() -> dict:
 
 @app.get("/api/state")
 async def state(truck: str | None = None, after: int = 0, rv: str | None = None) -> dict:
+    me = authmod.current()
     snap = store.snapshot()
+    if not me.is_owner:  # a driver sees the shared hazards, not where the other trucks are
+        snap["trucks"] = {k: v for k, v in snap["trucks"].items() if k == me.truck}
     # The pins rarely change: a page that echoes back the version it holds gets them only when they differ.
     pins = {"r": snap["restrictions"], "s": snap["signs"]}
     version = hashlib.md5(json.dumps(pins, sort_keys=True, default=str).encode()).hexdigest()[:12]
@@ -232,6 +264,7 @@ async def stream(truck: str, after: int = 0) -> StreamingResponse:
     so a dropped stream costs at most a second, never an alert.
     """
     _truck(truck)
+    me = authmod.current()
 
     async def gen():
         yield "retry: 1000\n\n"
@@ -245,6 +278,8 @@ async def stream(truck: str, after: int = 0) -> StreamingResponse:
         try:
             while True:
                 a = await pending
+                if not auth.alive(me):  # signed out, or disconnected by the owner
+                    return
                 pending = asyncio.ensure_future(events.__anext__())
                 if a is None:
                     yield ": keep-alive\n\n"
@@ -271,13 +306,13 @@ async def live_positions() -> dict:
 class AlertMetric(BaseModel):
     seq: int
     type: str
-    channel: str  # sse | poll
-    path: str  # voice | text | local | skipped
+    channel: str = Field(max_length=16)  # sse | poll
+    path: str = Field(max_length=16)  # voice | text | local | skipped
     age_ms: int  # alert raised -> page was told (server clock)
     queue_ms: int = 0  # page was told -> page asked the co-pilot (waiting for a quiet moment)
     reply_ms: int | None = None  # asked the co-pilot -> first words came back
     ok: bool = True
-    note: str = ""
+    note: str = Field(default="", max_length=300)
 
 
 @app.post("/api/alert-metrics")
@@ -350,7 +385,7 @@ async def spike_fixes(limit: int = 50) -> dict:
     return {
         "count": len(rows),
         "longest_gap_between_arrivals_ms": max(gaps) if gaps else None,
-        "last": rows[-limit:],
+        "last": rows[-max(1, min(limit, 500)):],
     }
 
 
@@ -362,6 +397,7 @@ FLEET_CACHE_S = 30.0
 def fleet(days: int = 7) -> dict:
     """The fleet dashboard numbers. The page asks every 2 s; the database is asked at most every
     30 s (a free serverless database sleeps when idle, and a forgotten tab must not keep it up)."""
+    days = max(1, min(days, 90))
     hit = _fleet_cache.get(days)
     if hit and time.time() - hit[0] < FLEET_CACHE_S:
         return hit[1]
@@ -380,17 +416,17 @@ def places_search(q: str = "", lang: str = "en", truck: str | None = None, limit
     if truck and truck in store.trucks:
         near = store.trucks[truck].position()
     if not q.strip():
-        return {"places": [p.as_dict(lang) for p in places.suggest(near, min(limit, 10))], "suggested": True}
-    found = places.search(q.strip(), lang, min(limit, 10), near)
+        return {"places": [p.as_dict(lang) for p in places.suggest(near, max(1, min(limit, 10)))], "suggested": True}
+    found = places.search(q.strip()[:120], lang, max(1, min(limit, 10)), near)
     return {"places": [p.as_dict(lang) for p in found]}
 
 
 class DestinationBody(BaseModel):
-    q: str | None = None  # a name to look up, or
-    name: str | None = None  # a place the page already has
-    lat: float | None = None
-    lng: float | None = None
-    lang: str = "en"
+    q: str | None = Field(default=None, max_length=120)  # a name to look up, or
+    name: str | None = Field(default=None, max_length=120)  # a place the page already has
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    lang: str = Field(default="en", max_length=8)
 
 
 @app.post("/api/trucks/{truck_id}/destination")
@@ -438,7 +474,7 @@ def choose_route(truck_id: str, body: ChooseBody) -> dict:
 async def reports(truck: str = "T2", q: str = "", kind: str | None = None, route_only: bool = False, limit: int = 8) -> dict:
     """The knowledge base as the co-pilot sees it: ranked reports for a truck and question."""
     _truck(truck)
-    return {"hits": [h.as_dict() for h in retrieve(store, truck, q, kind, route_only, min(limit, 25))]}
+    return {"hits": [h.as_dict() for h in retrieve(store, truck, q[:300], kind, route_only, max(1, min(limit, 25)))]}
 
 
 class VoteBody(BaseModel):
@@ -448,7 +484,7 @@ class VoteBody(BaseModel):
 
 @app.post("/api/reports/{rid}/vote")
 async def vote(rid: str, body: VoteBody) -> dict:
-    r = store.vote(rid, body.truck_id, body.still_there)
+    r = store.vote(rid, act_as(body.truck_id), body.still_there)
     if r is None:
         raise HTTPException(404, "unknown report")
     return r.as_dict()
@@ -499,7 +535,7 @@ class SignDecision(BaseModel):
 
 @app.post("/api/signs/{sid}/confirm")
 def sign_confirm(sid: str, body: SignDecision) -> dict:
-    out = store.signs.confirm(sid, body.by, body.value)
+    out = store.signs.confirm(sid, act_as(body.by), body.value)
     if not out["ok"] and out["reason"] == "unknown_sign":
         raise HTTPException(404, "unknown sign")
     return out
@@ -507,7 +543,7 @@ def sign_confirm(sid: str, body: SignDecision) -> dict:
 
 @app.post("/api/signs/{sid}/dismiss")
 def sign_dismiss(sid: str, body: SignDecision) -> dict:
-    out = store.signs.dismiss(sid, body.by, body.reason)
+    out = store.signs.dismiss(sid, act_as(body.by), body.reason)
     if not out["ok"] and out["reason"] == "unknown_sign":
         raise HTTPException(404, "unknown sign")
     return out
@@ -519,15 +555,16 @@ def sign_reopen(sid: str, body: SignDecision) -> dict:
 
 
 @app.get("/api/signs/{sid}/photo")
-def sign_photo(sid: str) -> RedirectResponse:
-    """The street photo that shows the sign (a fresh Mapillary thumbnail link)."""
+def sign_photo(sid: str) -> dict:
+    """The street photo that shows the sign: a fresh Mapillary thumbnail link, as JSON (the page
+    must send its sign-in, which a plain ``<img src>`` cannot)."""
     try:
         url = store.signs.photo_url(sid)
     except Exception:
         url = None
-    if not url:
+    if not url or not url.startswith("https://"):
         raise HTTPException(404, "no photo available")
-    return RedirectResponse(url, status_code=302)
+    return {"url": url}
 
 
 # ─── food stops (app/food.py): cheap, good places a truck can stop at ──────
@@ -578,7 +615,7 @@ class FoodRating(BaseModel):
 @app.post("/api/food/{place_id}/rate")
 def food_rate(place_id: str, body: FoodRating) -> dict:
     """A driver's tap rating (stars, meal price, parking) for a place. Safe to retry with the same client_ref."""
-    out = store.food.rate(place_id, body.truck_id, body.stars, body.price_inr, body.parking, body.veg_only, body.text, body.client_ref)
+    out = store.food.rate(place_id, act_as(body.truck_id), body.stars, body.price_inr, body.parking, body.veg_only, body.text, body.client_ref)
     if not out["ok"] and out["reason"] == "unknown_place":
         raise HTTPException(404, "unknown place")
     if not out["ok"]:
@@ -696,31 +733,43 @@ async def sim(body: SimBody) -> dict:
 
 
 def _truck(truck_id: str) -> None:
+    own_truck(truck_id)
     if truck_id not in store.trucks:
         raise HTTPException(404, "unknown truck")
+
+
+def _role(asked: str, truck_id: str) -> str:
+    """Who a conversation is with. Only the owner may talk to the fleet assistant, which knows
+    about every truck; a driver's phone always gets the driver co-pilot, for its own truck."""
+    own_truck(truck_id)
+    return "manager" if asked == "manager" and authmod.current().is_owner else "driver"
 
 
 # ─── text mode: the same co-pilot, without Voqalize ──────────────────────
 
 
 class ChatBody(BaseModel):
-    session: str
-    role: str = "driver"
-    truck_id: str = "T2"
-    lang: str | None = None
-    text: str = ""
+    session: str = Field(max_length=64)
+    role: str = Field(default="driver", max_length=16)
+    truck_id: str = Field(default="T2", max_length=16)
+    lang: str | None = Field(default=None, max_length=8)
+    text: str = Field(default="", max_length=1000)
     greet: bool = False
-    heard_lang: str | None = None  # the recogniser's language tag, when the page has one
+    heard_lang: str | None = Field(default=None, max_length=16)  # the recogniser's language tag, when the page has one
 
 
 @app.post("/api/chat")
 async def chat(body: ChatBody) -> dict:
+    role = _role(body.role, body.truck_id)
     now = time.time()
     for k in [k for k, (_, ts) in _chats.items() if now - ts > 3600]:
         _chats.pop(k, None)
-    key = f"{body.session}:{body.role}:{body.truck_id}"
+    # The sign-in is part of the key, so nobody can join another person's conversation.
+    key = f"{authmod.current().sid}:{body.session}:{role}:{body.truck_id}"
     if key not in _chats or body.greet:
-        _chats[key] = (CoPilot(store, body.role, body.truck_id, body.lang), now)
+        while len(_chats) >= MAX_CHATS:
+            _chats.pop(min(_chats, key=lambda k: _chats[k][1]))
+        _chats[key] = (CoPilot(store, role, body.truck_id, body.lang), now)
     cp, _ = _chats[key]
     _chats[key] = (cp, now)
     reply = cp.greet() if body.greet else await understand.respond(cp, body.text, body.heard_lang or "")
@@ -751,6 +800,7 @@ class MusicFeedback(BaseModel):
 
 
 def _music_truck(truck_id: str) -> str:
+    own_truck(truck_id)
     if truck_id not in store.trucks:
         raise HTTPException(404, "no such truck")
     return truck_id
@@ -813,9 +863,13 @@ async def understanding_status() -> dict:
 
 
 class VoiceStartBody(BaseModel):
-    role: str = "driver"
-    truck_id: str = "T2"
-    lang: str | None = None
+    role: str = Field(default="driver", max_length=16)
+    truck_id: str = Field(default="T2", max_length=16)
+    lang: str | None = Field(default=None, max_length=8)
+
+
+# Voice sessions use the owner's Voqalize credit: a ceiling for the whole server, whoever asks.
+VOICE_PER_DAY = int(os.environ.get("VOICE_PER_DAY", "300"))
 
 
 def _voice_key() -> str | None:
@@ -833,7 +887,10 @@ async def voice_start(body: VoiceStartBody) -> JSONResponse:
     key = _voice_key()
     if not agent_id or not key:
         raise HTTPException(503, "Voice is not configured on this server (VOQALIZE_AGENT_ID / VOQALIZE_SECRET_KEY).")
-    role = "manager" if body.role == "manager" else "driver"
+    role = _role(body.role, body.truck_id)
+    if not auth.limits.allow(("voice-day",), VOICE_PER_DAY, 86400):
+        raise HTTPException(429, "today's voice calls are used up; typing still works")
+    # Voqalize passes ``init`` to the brain as given here, so the page cannot change the role or truck.
     init = {"role": role, "truck_id": body.truck_id, "lang": body.lang or ""}
     payload = {
         "agent_id": agent_id,
@@ -846,7 +903,8 @@ async def voice_start(body: VoiceStartBody) -> JSONResponse:
     try:
         data = r.json()
     except ValueError:
-        data = {"error": r.text[:500]}
+        logger.warning("voice: Voqalize answered {} without JSON", r.status_code)
+        data = {"error": "the voice service gave no usable answer"}
     return JSONResponse(data, status_code=r.status_code)
 
 
@@ -875,7 +933,7 @@ async def brain_socket(websocket: WebSocket, session_id: str = Query(...)) -> No
             session_id=session_id,
             token=token,
             expect_agent=os.environ.get("VOQALIZE_AGENT_ID") or None,
-            allow_unverified=os.environ.get("VOQALIZE_ALLOW_UNVERIFIED") == "1",
+            allow_unverified=os.environ.get("VOQALIZE_ALLOW_UNVERIFIED") == "1" and not authmod.hosted(),
         )
     except SessionRejected:
         logger.warning("brain: rejected session {}", session_id)

@@ -40,7 +40,7 @@ let data = null;
 let lastSeen = Number(localStorage.getItem("saathi-fuel-seen") || 0);
 
 function photos(ids) {
-  return ids && ids.length ? `<div class="fp-photos">${ids.slice(0, 4).map((p) => `<img loading="lazy" data-zoom src="/api/fuel/photos/${encodeURIComponent(p)}" alt="Fuel photo" />`).join("")}</div>` : "";
+  return ids && ids.length ? `<div class="fp-photos">${ids.slice(0, 4).map((p) => `<img data-zoom data-auth-src="/api/fuel/photos/${encodeURIComponent(p)}" alt="Fuel photo" />`).join("")}</div>` : "";
 }
 
 function alertCard(a) {

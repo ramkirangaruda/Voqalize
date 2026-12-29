@@ -4,6 +4,9 @@
     python tools/smoke_test.py https://highway-saathi.onrender.com
     python tools/smoke_test.py http://localhost:8000
 
+Set FLEET_KEY in the environment to also check what needs a sign-in; without it those checks
+only make sure the server refuses strangers.
+
 Checks the health endpoint (and which roads are loaded), the three pages, the state API,
 a text-mode chat turn, the alert push stream, the voice switch, and that the Android app's
 origin (https://localhost) is allowed by CORS. Changes nothing on the server. A sleeping
@@ -14,6 +17,7 @@ Standard library only. Exit code 0 when every check passes.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -23,9 +27,10 @@ import uuid
 UA = {"User-Agent": "highway-saathi-smoke-test"}
 
 
-def req(base: str, path: str, method: str = "GET", body: dict | None = None, headers: dict | None = None, timeout: float = 30):
+def req(base: str, path: str, method: str = "GET", body: dict | None = None, headers: dict | None = None, timeout: float = 30, auth: bool = True):
     data = json.dumps(body).encode() if body is not None else None
-    h = {**UA, **({"Content-Type": "application/json"} if data else {}), **(headers or {})}
+    key = {"X-Fleet-Key": os.environ["FLEET_KEY"]} if os.environ.get("FLEET_KEY") and auth else {}
+    h = {**UA, **key, **({"Content-Type": "application/json"} if data else {}), **(headers or {})}
     r = urllib.request.Request(base + path, data=data, method=method, headers=h)
     return urllib.request.urlopen(r, timeout=timeout)
 
@@ -76,12 +81,34 @@ def main() -> int:
             return f"{len(html)} bytes"
         check(f"page {page}", get_page)
 
+    def locked():
+        for path in ("/api/state", "/api/fleet", "/api/chalans", "/api/identity/fleet", "/api/auth/devices"):
+            try:
+                with req(base, path, auth=False) as r:
+                    raise RuntimeError(f"{path} answered {r.status} to a stranger")
+            except urllib.error.HTTPError as e:
+                if e.code not in (401, 503):
+                    raise RuntimeError(f"{path} answered {e.code}") from e
+        return "strangers are refused"
+
+    try:  # with no key set on the server, its own computer counts as the owner
+        with req(base, "/api/auth/me", auth=False) as r:
+            local = json.load(r).get("role") == "owner"
+    except (urllib.error.URLError, ValueError):
+        local = False
+    if not local:
+        check("sign-in", locked)
+        if not os.environ.get("FLEET_KEY"):
+            print("FLEET_KEY is not set here, so the checks that need a sign-in are skipped")
+
     def state():
         with req(base, "/api/state?truck=T2") as r:
             s = json.load(r)
         return f"{len(s.get('trucks', []))} trucks, dataset {s.get('dataset')}"
 
-    check("state API", state)
+    signed = local or bool(os.environ.get("FLEET_KEY"))
+    if signed:
+        check("state API", state)
 
     def chat():
         with req(base, "/api/chat", "POST", {"session": "smoke-" + uuid.uuid4().hex[:8], "role": "driver", "truck_id": "T2", "greet": True}) as r:
@@ -90,7 +117,8 @@ def main() -> int:
             raise RuntimeError("empty reply")
         return repr(c["text"][:60])
 
-    check("text-mode chat", chat)
+    if signed:
+        check("text-mode chat", chat)
 
     def stream():
         with req(base, "/api/stream?truck=T2", headers={"Accept": "text/event-stream"}, timeout=20) as r:
@@ -100,14 +128,16 @@ def main() -> int:
             raise RuntimeError(f"unexpected stream start {first!r} ({ctype})")
         return "stream opens and is not buffered"
 
-    check("alert push stream", stream)
+    if signed:
+        check("alert push stream", stream)
 
     def voice():
         with req(base, "/api/voice/status") as r:
             v = json.load(r)
         return "voice keys set" if v.get("enabled") else "voice NOT configured (text mode only)"
 
-    check("voice switch", voice)
+    if signed:
+        check("voice switch", voice)
 
     def cors():
         with req(base, "/api/state", "OPTIONS", headers={"Origin": "https://localhost", "Access-Control-Request-Method": "GET"}) as r:

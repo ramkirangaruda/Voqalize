@@ -27,7 +27,7 @@ $("check").onclick = async () => {
     const r = await CapacitorHttp.get({ url: base() + "/healthz" });
     health = r.data;
     const ms = Math.round(performance.now() - t0);
-    $("serverOut").innerHTML = `<span class="ok">Reached the server</span> in ${ms} ms. Version ${health.version}, roads: ${health.roads}.`;
+    $("serverOut").textContent = `Reached the server in ${ms} ms. Version ${health.version}, roads: ${health.roads}.`;
     note(`server ok ${ms}ms v${health.version}`);
   } catch (e) {
     $("serverOut").innerHTML = `<span class="bad">Could not reach it:</span> ${e}`;
@@ -74,7 +74,7 @@ $("gpsStart").onclick = async () => {
       if (globalThis.SAATHI_BASE) {
         CapacitorHttp.post({
           url: globalThis.SAATHI_BASE + "/api/spike/fix",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...(globalThis.SaathiAuth?.headers() || {}) },
           data: { lat: loc.latitude, lng: loc.longitude, acc: loc.accuracy, speed: loc.speed, bearing: loc.bearing, t: loc.time, sent: now },
         }).then(() => g.sent++).catch(() => g.sendErr++);
       }
@@ -127,11 +127,11 @@ $("voiceStart").onclick = async () => {
   const lang = $("lang").value;
   const t0 = performance.now();
   agent = new Agent({
-    role: "driver", truckId: health?.trucks?.[0] || "T2", lang,
-    onReply: (t) => { $("voiceOut").innerHTML = `<b>Agent:</b> ${t.replace(/</g, "&lt;")}`; if (!globalThis.__firstWords) { globalThis.__firstWords = Math.round(performance.now() - t0); note(`voice first words ${globalThis.__firstWords}ms after tap`); } },
+    role: "driver", truckId: globalThis.SaathiAuth?.truck || health?.trucks?.[0] || "T2", lang,
+    onReply: (t) => { $("voiceOut").textContent = `Agent: ${t}`; if (!globalThis.__firstWords) { globalThis.__firstWords = Math.round(performance.now() - t0); note(`voice first words ${globalThis.__firstWords}ms after tap`); } },
     onUser: (t) => note(`heard: ${t}`),
     onAction: () => {},
-    onStatus: (s, d) => { if (s !== "log") $("voiceOut").innerHTML += `<div>${s}${d ? ": " + d : ""}</div>`; note(`voice ${s} ${d || ""}`); },
+    onStatus: (s, d) => { if (s !== "log") $("voiceOut").append(Object.assign(document.createElement("div"), { textContent: `${s}${d ? ": " + d : ""}` })); note(`voice ${s} ${d || ""}`); },
   });
   globalThis.__firstWords = 0;
   const ok = await agent.startVoice();

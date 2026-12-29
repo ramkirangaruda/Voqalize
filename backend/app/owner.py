@@ -13,6 +13,7 @@ range; anything outside it is clamped, anything unknown is ignored.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -69,7 +70,9 @@ def clean(raw: dict, base: dict | None = None) -> dict:
             out[k] = bool(v) if not isinstance(v, str) else v.lower() in ("1", "true", "yes", "on")
         else:
             try:
-                out[k] = max(spec[1], min(spec[2], float(v)))
+                n = float(v)
+                if math.isfinite(n):
+                    out[k] = max(spec[1], min(spec[2], n))
             except (TypeError, ValueError):
                 pass
     return out
@@ -134,7 +137,12 @@ class OwnerDesk:
         return n
 
     def _push_phone(self, n: dict) -> None:
-        """ntfy-style push: POST the text, with a title and priority header."""
+        """ntfy-style push: POST the text, with a title and priority header. ntfy is a public
+        service and anyone who learns the topic can read it, so by default the push names only the
+        truck; the driver, the place and the reason stay on the fleet desk. OWNER_PUSH_DETAILS=1
+        sends the whole alert."""
+        if os.environ.get("OWNER_PUSH_DETAILS") != "1":
+            n = {**n, "title": f"Highway Saathi: {n.get('truck_id') or 'your fleet'}", "body": "New alert. Open the fleet desk to see it."}
         prio = {"high": "high", "medium": "default", "info": "low"}.get(n["severity"], "default")
         tags = {"stop_alcohol": "warning", "stop_alcohol_end": "information_source", "stop_long": "hourglass",
                 "advice_ignored": "no_entry_sign"}.get(n["kind"], "truck")

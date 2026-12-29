@@ -73,7 +73,7 @@ Open `https://<your-address>/healthz`. You want `"ok": true` and `"roads": "osm"
 your laptop in the repo folder:
 
 ```bash
-python tools/smoke_test.py https://<your-address>
+FLEET_KEY=<the key> python tools/smoke_test.py https://<your-address>
 ```
 
 Every line should say `ok`. Open `https://<your-address>/driver?truck=T2` and
@@ -102,9 +102,10 @@ itself changes for good, change `LIVE` in those two files and build a new APK.
 
 Get the APK: GitHub, **Actions**, **Build Android APK** (it runs by itself on every push that
 changes `android-app/` or `frontend/`), open the latest run, download **highway-saathi-apk**
-at the bottom, unzip it and install `app-debug.apk` (allow "install unknown apps"). APKs from
+at the bottom, unzip it and install `app-release.apk` (allow "install unknown apps"). APKs from
 version 0.3.0 on are all signed with the same key, so later ones install over it as an
-update. An older APK (0.2.0 or before) was signed with a random key: uninstall it first.
+update, unless you switch to a private signing key ([SECURITY.md](SECURITY.md)): then uninstall the
+old app once. Versions before 0.8.0 cannot sign in, so they stop working with this server. An older APK (0.2.0 or before) was signed with a random key: uninstall it first.
 
 ### 7. The backup wake-up ping (one minute)
 
@@ -188,9 +189,12 @@ To change a secret: Render, the service, **Environment**, edit, **Save, rebuild 
 
 ## Safety
 
-The address is public. Anyone who has it can open the pages, reset the demo, and start voice
-sessions that use your Voqalize credit. Share it only with judges and testers, and do not
-post it publicly. The Voqalize secret key was visible in a screenshot earlier: create a new
+The address is public, but the data is not: the fleet page needs the fleet key, and a driver
+screen needs a code from the fleet page. After the first deploy, read `FLEET_KEY` in Render under
+**Environment**, sign in on `/fleet`, and make codes or an invite link for judges under
+**Phones**. [SECURITY.md](SECURITY.md) has the steps, and what is still not covered.
+
+The Voqalize secret key was visible in a screenshot earlier: create a new
 key in Voqalize, put the new one in Render and your local `.env`, and delete the old one.
 
 ## Plan B for demo day: run it from your laptop
@@ -203,7 +207,8 @@ cloudflared tunnel --url http://localhost:8000
 ```
 
 It prints an address like `https://something.trycloudflare.com`; paste that into the app. The
-address changes every time you start the tunnel.
+address changes every time you start the tunnel. Set `FLEET_KEY` in `.env` first: without it the
+server answers only the laptop itself.
 
 ## Other hosts
 
@@ -225,6 +230,7 @@ one copy: the simulation and the text chats live in the server's memory.
 | `REDIS_URL` | empty (memory) | `redis://` or `rediss://` for live state |
 | `ROADS_URL` | `roads-slim.json.gz` in the `road-data` release | where `tools/get_roads.py` downloads roads from while building; `off` to skip |
 | `ROADS_FILE` | `backend/data/roads.json.gz` | the road file to load; `demo` forces the small demo network |
+| `FLEET_KEY`, `FACE_PHOTO_KEY` | made by Render | the owner's password; the key that encrypts photos ([SECURITY.md](SECURITY.md)) |
 | `KEEP_AWAKE` | off | `1` to ping the server's own public `/healthz` |
 | `KEEP_AWAKE_URL` | `RENDER_EXTERNAL_URL` | the public address to ping |
 | `KEEP_AWAKE_EVERY` | `600` | seconds between pings |
