@@ -84,14 +84,13 @@ the road graph keeps its memory.
 
 - Consent is asked first, in the driver's language, and can be withdrawn from the menu at any
   time; withdrawing deletes the enrolment photos and their numbers.
-- Photos are encrypted at rest when `FACE_PHOTO_KEY` is set (Render generates one). Without it
+- Photos and the numbers made from faces are encrypted at rest when `FACE_PHOTO_KEY` is set (Render generates one). Without it
   they are stored as plain base64 and the fleet desk says so.
 - A matched check's photos are deleted after 24 hours (`FACE_KEEP_MATCH_H`), and once the owner
   says "It's the driver"; every other check photo after 30 days (`FACE_KEEP_DAYS`). Scores and
   decisions stay.
-- Set `FLEET_KEY` so only someone with the key can see the photos on the fleet desk (the page asks
-  for it once). Without it, anyone who knows the fleet page's address can see them, and the page
-  says so.
+- Only the owner's sign-in can see the photos, and a driver's phone only sees its own truck's
+  checks ([SECURITY.md](SECURITY.md)).
 - India's Digital Personal Data Protection Act 2023 applies to employee face photos. This feature
   follows its spirit (notice, consent, purpose, limited retention), but it is not legal advice;
   a real fleet should get its consent text checked.
@@ -109,7 +108,7 @@ the road graph keeps its memory.
 | `FACE_GAP_MIN_MIN` / `FACE_GAP_MAX_MIN` | `60` / `180` | random gap between checks, minutes |
 | `FACE_MAX_PER_DAY` | `8` | per truck, owner's "Check now" not counted |
 | `FACE_STOPPED_S` | `60` | real GPS: seconds standing still before the phone asks |
-| `FACE_PHOTO_KEY`, `FLEET_KEY` | unset | encryption key, fleet desk key |
+| `FACE_PHOTO_KEY` | unset | encrypts the photos and face numbers |
 
 ## Demo
 

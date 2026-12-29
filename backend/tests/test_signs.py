@@ -480,7 +480,7 @@ def test_api_endpoints(monkeypatch):
     st2 = c.get(f"/api/state?truck=T2&rv={st['rv']}").json()
     assert st2["signs"] is not None  # pins changed, so the page gets them again
     r = c.get("/api/signs/api1/photo", follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"].endswith("imgapi1.jpg")
+    assert r.status_code == 200 and r.json()["url"].endswith("imgapi1.jpg")
     assert c.get("/healthz").json()["sign_check"] == "on"
     s0.reset_reports()
 

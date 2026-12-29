@@ -88,7 +88,7 @@ function render() {
   for (const [id, tv] of Object.entries(data.trucks_live)) {
     let m = trucks.get(id);
     if (!m) {
-      m = truckMarker(tv).addTo(truckLayer).bindTooltip(`${id} · ${tv.driver}`, { direction: "top" });
+      m = truckMarker(tv).addTo(truckLayer).bindTooltip(escapeHtml(`${id} · ${tv.driver}`), { direction: "top" });
       trucks.set(id, m);
     }
     m.truePos = [tv.lat, tv.lng];
@@ -172,7 +172,11 @@ let pinsVersion = "";
 let pinsChanged = false;
 async function load() {
   try {
-    const [stats, live] = await Promise.all([fetch("/api/fleet").then((r) => r.json()), fetch(`/api/state?rv=${pinsVersion}`).then((r) => r.json())]);
+    const [stats, live] = await Promise.all([fetch("/api/fleet"), fetch(`/api/state?rv=${pinsVersion}`)].map(async (p) => {
+      const r = await p;
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    }));
     // Pins come only when they changed since the version this page holds.
     if (live.restrictions) {
       pins = [...live.restrictions, ...(live.signs || []).map((x) => ({ ...x, unverified: true }))];
@@ -316,7 +320,7 @@ function signCard(x) {
   const showThumb = x.has_photo && (thumbs.has(x.id) || thumbs.size < 12);
   if (showThumb) thumbs.add(x.id);
   const img = showThumb
-    ? `<img loading="lazy" alt="Street photo of the sign" src="/api/signs/${encodeURIComponent(x.id)}/photo" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'nophoto',textContent:'📷'}))" />`
+    ? `<img alt="Street photo of the sign" data-auth-src="/api/signs/${encodeURIComponent(x.id)}/photo" />`
     : `<div class="nophoto">📷</div>`;
   const where = x.on
     .map((o) => `<span class="dot" style="background:${TRUCK_COLORS[o.truck]}"></span>${o.truck} ${o.current ? `${o.km} km ahead` : "(a route choice)"}`)
@@ -459,7 +463,7 @@ function renderFood() {
   for (const v of foodData.visits) {
     if (v.lat == null) continue;
     L.circleMarker([v.lat, v.lng], { radius: 6, color: "#e8710a", weight: 2, fillColor: "#fff4e5", fillOpacity: 1 })
-      .bindTooltip(`${v.truck_id} ate at ${v.name} (${Math.round(v.minutes)} min)`)
+      .bindTooltip(escapeHtml(`${v.truck_id} ate at ${v.name} (${Math.round(v.minutes)} min)`))
       .addTo(foodLayer);
   }
 }

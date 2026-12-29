@@ -6,10 +6,14 @@ from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel as _BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:  # pragma: no cover
     from .store import Store
+
+
+class BaseModel(_BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, str_max_length=4000)
 
 
 class ChalanIn(BaseModel):
@@ -25,7 +29,7 @@ class ChalanIn(BaseModel):
     chalan_no: str | None = None
     note: str | None = None
     sms: str | None = Field(None, description="The e-challan SMS, pasted; read for any field not given")
-    photo: str | None = Field(None, description="Optional photo as a data URL")
+    photo: str | None = Field(None, max_length=3_000_000, description="Optional photo as a data URL")
 
 
 class ChalanChange(BaseModel):
@@ -36,7 +40,7 @@ class ChalanChange(BaseModel):
 
 
 class DriverIn(BaseModel):
-    driver: str
+    driver: str = Field(max_length=80)
     started: float | None = None
     note: str | None = None
 

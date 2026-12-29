@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-signin="driver" data-truck-in-url>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
   <meta name="theme-color" content="#ffffff" />
   <title>Highway Saathi · Driver</title>
   <link rel="icon" href="/static/favicon.svg" />
-  <script src="/static/base.js?v=8"></script>
+  <script src="/static/base.js?v=9"></script>
   <link rel="stylesheet" href="/static/vendor/maplibre/maplibre-gl.css?v=8" />
   <link rel="stylesheet" href="/static/style.css?v=8" />
   <link rel="stylesheet" href="/static/driver.css?v=9" />
@@ -213,7 +213,7 @@
       <select id="theme"><option value="auto">Auto</option><option value="day">Day</option><option value="night">Night</option></select></label>
     <label><span id="voiceLabel">Voice guidance</span> <input type="checkbox" id="voiceGuide" checked /></label>
     <label><span>3D tilt while driving</span> <input type="checkbox" id="tilt" checked /></label>
-    <label class="small muted" title="Simulated seconds of driving per real second">Sim speed
+    <label class="small muted" id="simRow" title="Simulated seconds of driving per real second">Sim speed
       <input id="sim" type="range" min="5" max="80" step="5" value="20" /></label>
     <div class="small muted" id="offlineNote"></div>
   </div>
@@ -243,22 +243,9 @@
 </aside>
 <div class="scrim" id="scrim"></div>
 
-<script type="module" src="/static/driver.js?v=8"></script>
+<script type="module" src="/static/driver.js?v=9"></script>
 <script type="module" src="/static/fuel-driver.js?v=8"></script>
 <script type="module" src="/static/idcheck.js?v=8"></script>
-<script>
-  // If a page script fails to load (for example a stale cached file), say so instead of showing a blank map.
-  function sayBroken(msg) {
-    if (document.getElementById("broken")) return;
-    var d = document.createElement("div");
-    d.id = "broken";
-    d.style.cssText = "position:fixed;z-index:9999;left:50%;top:12px;transform:translateX(-50%);background:#b3261e;color:#fff;padding:10px 16px;border-radius:12px;font:14px system-ui;max-width:90%";
-    d.textContent = "This page didn't load properly (" + msg + "). Press Ctrl+Shift+R to reload it fresh.";
-    document.body.appendChild(d);
-  }
-  window.addEventListener("error", function (e) { if (e.message) sayBroken(e.message); });
-  window.addEventListener("unhandledrejection", function (e) { sayBroken(String(e.reason)); });
-  if (!window.maplibregl) sayBroken("map library missing");
-</script>
+<script src="/static/broken.js?v=1"></script>
 </body>
 </html>

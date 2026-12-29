@@ -431,13 +431,9 @@ def test_api(monkeypatch):
     img = c.get(f"/api/identity/checks/{p['id']}/photo?frame=1")
     assert img.status_code == 200 and img.headers["content-type"] == "image/jpeg" and img.content == JPEG + b"x2"
     assert c.get("/api/identity/trucks/T1/enrol-photo").content == JPEG + b"e1"
-    # With a fleet key, the owner's endpoints need it.
-    monkeypatch.setenv("FLEET_KEY", "k123")
-    assert c.get("/api/identity/fleet").status_code == 401
-    assert c.get(f"/api/identity/checks/{p['id']}/photo").status_code == 401
-    assert c.get("/api/identity/fleet", headers={"X-Fleet-Key": "k123"}).status_code == 200
-    assert c.post(f"/api/identity/checks/{p['id']}/review", json={"decision": "driver"}, headers={"X-Fleet-Key": "k123"}).json()["ok"]
-    assert c.post(f"/api/identity/checks/{p['id']}/review", json={"decision": "maybe"}, headers={"X-Fleet-Key": "k123"}).status_code == 422
+    # Who may call these: tests/test_auth.py.
+    assert c.post(f"/api/identity/checks/{p['id']}/review", json={"decision": "driver"}).json()["ok"]
+    assert c.post(f"/api/identity/checks/{p['id']}/review", json={"decision": "maybe"}).status_code == 422
     assert c.get("/healthz").json()["photo_checks"] == "on"
-    c.post("/api/identity/trucks/T1/reset", headers={"X-Fleet-Key": "k123"})
+    c.post("/api/identity/trucks/T1/reset")
     c.post("/api/identity/trucks/T1/consent", json={"accepted": False})

@@ -26,6 +26,9 @@ Do these in order, on the machine you will record on.
    `python tools/get_roads.py` downloads it ready-made instead. Without this file the Bengaluru truck (T4) does not exist and shot 8 cannot be
    filmed. Shots 1 to 7 work either way, but say "demo network" in the captions if you film
    them without real roads.
+   **Sign-in.** On this computer nothing is asked while `FLEET_KEY` is empty. Filming with a
+   phone or the live server: sign in on `/fleet` and connect each phone under **Phones** before you
+   start ([SECURITY.md](SECURITY.md)). Never film the fleet key or a code.
 3. **Voice on.** The four `VOQALIZE_*` variables are set and the mic button starts a live
    call. Test one Hindi line end to end.
 4. **Reset.** On `/fleet` press **Reset demo**. Every truck goes back to Kundli and driver

@@ -126,10 +126,16 @@ def yaw_ratio(landmarks: list[list[float]]) -> float:
 # ─── the engine itself (needs OpenCV) ────────────────────────────────────────
 
 
+MAX_PIXELS = 16_000_000
+
+
 class FaceEngine:
     """Loads the two models and analyses JPEG photos. Not thread-safe: callers hold a lock."""
 
     def __init__(self) -> None:
+        # A tiny JPEG can claim 65,000 x 65,000 pixels and fill the server's memory when decoded.
+        # OpenCV reads this limit when it is first loaded. The app sends 640 px photos.
+        os.environ["OPENCV_IO_MAX_IMAGE_PIXELS"] = str(MAX_PIXELS)
         import cv2  # imported here so the server starts without OpenCV when matching is off
         import numpy as np
 
@@ -141,7 +147,10 @@ class FaceEngine:
     def analyze(self, jpeg: bytes) -> dict:
         """One photo: how many faces, the biggest one's box, landmarks, quality and embedding."""
         cv2, np = self.cv2, self.np
-        img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        try:
+            img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        except cv2.error:  # more than MAX_PIXELS
+            img = None
         if img is None:
             return {"ok": False, "reason": "bad_image", "faces": 0}
         h, w = img.shape[:2]

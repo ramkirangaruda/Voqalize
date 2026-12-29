@@ -49,12 +49,12 @@ export async function drawNetwork(map, fit = null) {
   if (!g.edges.length) return g;
   const layer = L.layerGroup().addTo(map);
   for (const e of g.edges) {
-    L.polyline(e.points, { color: "#9aa3b2", weight: 4, opacity: 0.7 }).bindTooltip(`${e.road} · ${e.km} km`, { sticky: true }).addTo(layer);
+    L.polyline(e.points, { color: "#9aa3b2", weight: 4, opacity: 0.7 }).bindTooltip(escapeHtml(`${e.road} · ${e.km} km`), { sticky: true }).addTo(layer);
   }
   for (const n of g.nodes) {
     const big = n.id === g.start || n.id === g.end;
     L.circleMarker([n.lat, n.lng], { radius: big ? 7 : 3, color: big ? "#1a73e8" : "#7b8494", fillColor: big ? "#fff" : "#7b8494", fillOpacity: 1, weight: 3 })
-      .bindTooltip(n.name, { permanent: big, direction: "top", className: "" })
+      .bindTooltip(escapeHtml(n.name), { permanent: big, direction: "top", className: "" })
       .addTo(layer);
   }
   if (fit) map.fitBounds(L.latLngBounds(g.nodes.map((n) => [n.lat, n.lng])), fit);
@@ -270,7 +270,7 @@ document.addEventListener("click", async (e) => {
   b.disabled = true;
   b.textContent = "Thanks";
   try {
-    await fetch(`/api/reports/${b.dataset.id}/vote`, {
+    await fetch(`/api/reports/${encodeURIComponent(b.dataset.id)}/vote`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ truck_id: new URLSearchParams(location.search).get("truck"), still_there: b.dataset.still === "1" }),

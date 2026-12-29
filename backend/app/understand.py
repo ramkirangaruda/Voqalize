@@ -379,6 +379,12 @@ def should_ask_model(cp: CoPilot, text: str, rules: Intent) -> bool:
     return not (rules.source == "rules" and rules.confidence >= 0.85 and len(text.split()) <= 3)
 
 
+def _said(text: str) -> str:
+    """What a log line shows of a driver's words: only how many, unless LOG_SPEECH=1. The hosting
+    service keeps the logs, and drivers were not asked about that."""
+    return repr(text[:80]) if os.environ.get("LOG_SPEECH") == "1" else f"({len(text.split())} words)"
+
+
 async def respond(cp: CoPilot, text: str, heard_lang: str = "") -> Reply:
     """One turn: understand the line (model and rules), then act through the co-pilot's gate."""
     text = (text or "").strip()
@@ -387,7 +393,7 @@ async def respond(cp: CoPilot, text: str, heard_lang: str = "") -> Reply:
     t0 = time.monotonic()
     junk = cp.prepare(text, heard_lang)
     if junk is not None:
-        logger.info("turn: dropped {} {!r}", junk.intent, text[:80])
+        logger.info("turn: dropped {} {}", junk.intent, _said(text))
         return junk
     via, provider, ms, why = "rules", "", 0, ""
     ask = None
@@ -408,7 +414,7 @@ async def respond(cp: CoPilot, text: str, heard_lang: str = "") -> Reply:
     reply = await asyncio.to_thread(cp.finish, text, intents)
     reply.via = via
     logger.info(
-        "turn: {!r} -> {} via {}{} ({} ms{}){}", text[:80], [i.as_dict()["name"] for i in intents], via,
+        "turn: {} -> {} via {}{} ({} ms{}){}", _said(text), [i.as_dict()["name"] for i in intents], via,
         f"/{provider}" if provider else "", int((time.monotonic() - t0) * 1000), f", model {ms} ms" if ms else "",
         f" [{why}]" if why else "",
     )

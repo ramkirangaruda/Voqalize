@@ -207,7 +207,7 @@ function card(c) {
     : a.trip ? `<span class="small">trip via ${esc((a.trip.roads || []).slice(0, 3).join(", "))}</span>` : '<span class="small muted">no trip or GPS at that time</span>';
   const findings = (a.findings || []).map((f) => `<li class="f-${esc(f.strength)}"><span>${STRENGTH[f.strength] || "•"}</span> ${esc(f.text)}</li>`).join("");
   const doubts = (a.doubts || []).map((x) => `<div class="chdoubt">⚠ ${esc(x)}</div>`).join("");
-  const photos = (c.photos || []).map((p) => `<a target="_blank" href="${globalThis.SAATHI_BASE || ""}/api/chalans/${encodeURIComponent(c.id)}/photos/${p}"><img loading="lazy" src="${globalThis.SAATHI_BASE || ""}/api/chalans/${encodeURIComponent(c.id)}/photos/${p}" alt="chalan photo" /></a>`).join("");
+  const photos = (c.photos || []).map((p) => `<a target="_blank" data-auth-link><img data-auth-src="/api/chalans/${encodeURIComponent(c.id)}/photos/${p}" alt="chalan photo" /></a>`).join("");
   const charge = ["driver", "owner"].map((k) => `<button class="btn sm${c.charged_to === k ? " on" : ""}" data-charge="${k}">${k === "driver" ? "Driver pays" : "Owner pays"}</button>`).join("");
   return `<div class="chc${c.status === "new" ? " new" : ""}" id="ch-${esc(c.id)}" data-id="${esc(c.id)}">
     <div class="chtop"><span class="chwhen">${when(c.ts)}</span> <b>${esc(c.truck_id || "")}</b> <span class="muted small">${esc(c.plate)}</span>

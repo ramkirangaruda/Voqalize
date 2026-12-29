@@ -1,4 +1,5 @@
 """HTTP endpoints for the owner's stop and advice alerts (app/watch.py, app/owner.py).
+Owner only: none of them is on the driver list in app/auth.py.
 
   GET  /api/owner/stream            server-sent events: each notice the moment it is raised
   GET  /api/owner/notices?after=N   notices, newest first (the page's backup poll)
@@ -19,16 +20,17 @@ import time
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+from .auth import current
 from .owner import OWNER_CHANNEL
 
 router = APIRouter(prefix="/api/owner")
 _ctx: dict = {}
 
 
-def setup(store, live) -> APIRouter:
-    _ctx["store"], _ctx["live"] = store, live
+def setup(store, live, auth) -> APIRouter:
+    _ctx["store"], _ctx["live"], _ctx["auth"] = store, live, auth
     return router
 
 
@@ -42,7 +44,7 @@ def _sse(event: str, data: dict) -> str:
 
 @router.get("/stream")
 async def owner_stream(after: int = 0) -> StreamingResponse:
-    live = _ctx["live"]
+    live, me = _ctx["live"], current()
 
     async def gen():
         yield "retry: 2000\n\n"
@@ -55,6 +57,8 @@ async def owner_stream(after: int = 0) -> StreamingResponse:
         try:
             while True:
                 n = await pending
+                if not _ctx["auth"].alive(me):
+                    return
                 pending = asyncio.ensure_future(events.__anext__())
                 if n is None:
                     yield ": keep-alive\n\n"
@@ -81,8 +85,8 @@ def stops(truck: str | None = None, days: float = 7, limit: int = 50) -> dict:
 
 
 class Review(BaseModel):
-    verdict: str
-    note: str = ""
+    verdict: str = Field(max_length=20)
+    note: str = Field(default="", max_length=300)
 
 
 @router.post("/stops/{stop_id}/review")

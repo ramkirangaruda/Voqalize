@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Annotated
 
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel as _BaseModel, ConfigDict, Field
 
 from . import fuelread
+from .auth import own_truck
+
+
+class BaseModel(_BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
 
 router = APIRouter(prefix="/api/fuel")
 _store = None
@@ -25,6 +32,7 @@ def _book():
 
 
 def _truck(tid: str) -> None:
+    own_truck(tid)
     if tid not in _store.trucks:
         raise HTTPException(404, "unknown truck")
 
@@ -87,10 +95,10 @@ class GaugeBody(BaseModel):
     truck: str
     level_frac: float
     stage: str = "spot"
-    photos: list[str] = Field(default_factory=list, max_length=6)
+    photos: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=6)
     load: str = ""
     odometer_km: float | None = None
-    note: str = ""
+    note: str = Field(default="", max_length=500)
 
 
 @router.post("/gauge")
@@ -108,10 +116,10 @@ class RefuelBody(BaseModel):
     amount_inr: float | None = None
     price_inr_l: float | None = None
     full_tank: bool = False
-    photos: list[str] = Field(default_factory=list, max_length=6)
-    station: str = ""
+    photos: list[Annotated[str, Field(max_length=40)]] = Field(default_factory=list, max_length=6)
+    station: str = Field(default="", max_length=120)
     odometer_km: float | None = None
-    note: str = ""
+    note: str = Field(default="", max_length=500)
 
 
 @router.post("/refuel")
@@ -137,7 +145,7 @@ def alerts(after: int = 0, status: str | None = None, limit: int = 50) -> dict:
 
 class DecideBody(BaseModel):
     status: str
-    note: str = ""
+    note: str = Field(default="", max_length=500)
 
 
 @router.post("/alerts/{alert_id}")

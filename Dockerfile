@@ -10,8 +10,8 @@ ENV PYTHONUNBUFFERED=1 \
     PORT=8000
 
 WORKDIR /app
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install -r backend/requirements.txt
+COPY backend/requirements.lock backend/requirements.lock
+RUN pip install --require-hashes -r backend/requirements.lock
 
 COPY backend backend
 COPY frontend frontend
